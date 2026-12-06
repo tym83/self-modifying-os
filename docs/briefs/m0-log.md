@@ -18,4 +18,4 @@
 - QEMU TCG acts on an INIT to a CPU halted with IF=0 only when another wake-up arrives; the takeover reported `start rc=1` while the BSP sat halted for 10+ s. The handoff now sends the BSP one SIPI after INIT (ignored by a BSP on hardware), polls the PM timer with pauses between reads, and waits up to 10 s. Accepted blob: 09e9078fc371b7345b5c38c30a8f61e4136c6154014a9a4ab8b5aaea4175021c.
 
 ### Result
-`tests/m0.sh` on the stand VM (tenant-selfos): 10/10 checks passed.
+`tests/m0.sh` on the stand VM: 10/10 checks passed.
