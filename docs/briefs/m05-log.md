@@ -1,0 +1,278 @@
+# Milestone 0.5 work log (append-only)
+
+## 2026-12-06 — baseline and host conformance
+
+Worktree: `feat/m05`, initially clean. Read README, shared/spec.md, design
+sections 6.0, 6.6, 6.18 and 14, and the milestone 0 log before changes.
+All builds and executions took place on the stand in `/home/ubuntu/m05`.
+The milestone 0 checkout `/home/ubuntu/selfos` was not modified. Source edits
+were made on the Mac and sent with tar. Builds used nice and at most four jobs.
+
+Commands and observations:
+
+- `git archive HEAD | <stand-wrapper> 'mkdir -p ~/m05 && tar x -C ~/m05 && cd ~/m05 && nice make -j4 check && nice tests/m0.sh'`:
+  shared generation check passed; invariant 2 passed on all three images;
+  milestone 0 passed 10/10, including forced halt and published-hash replay.
+- The stand initially lacked CMake and WABT. Installed CMake using apt on the
+  stand and downloaded the WABT 1.0.36 Ubuntu 20.04 release archive into m05/deps.
+- Built wasm3 v0.5.0 at `6b8bcb1e07bf26ebef09a7211b0a37a446eafd52` with
+  `BUILD_WASI=none`. Original suite: 30 modules passed, 3 failed.
+  `bulk-init-drop` and reverse `snapshot` failed at load with `restricted opcode`;
+  `memory-grow` returned 0 instead of 1. Source confirmed missing memory.init,
+  data.drop and DataCount support in this old release.
+- Built wasm3 `28ecb9af6d2040e474a70f7cb7f43666740141fb` (reports 0.9.2) and
+  WAMR `WAMR-2.2.0`, commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`.
+  Original host suite passed 33/33 with the newer wasm3, including snapshot
+  transport in both directions. No upstream source patches were necessary.
+- Added `tools/build-wasm-host.sh` to reproduce the pinned builds. WAMR uses
+  classic interpreter, no fast interpreter/AOT/JIT/SIMD/reference types/WASI,
+  bulk memory enabled. Restricted validation remains in the contract host.
+- Added 37 f64 bit-pattern/conversion cases. Both host engines passed 34/34
+  modules with the same exact expected patterns. The f64 probes take runtime
+  arguments, so engine arithmetic is executed rather than evaluated by WABT.
+- Changed the snapshot fixture's step success result from accumulator value
+  70 to contract success code 0; the accumulated value remains in memory.
+
+### Acceptance question raised
+
+Acceptance 3 literally forbids every writable mapping outside the own partition.
+This conflicts with the existing shared contract: status pages, writable sides
+of letter rings, and context are outside both partitions. For example,
+`kernels/time/arch.c:paging_build` derives writable shared mappings from each
+region's writer, including `KERNEL_ALL`; `shared/spec.md` explicitly requires
+these mappings. The user was asked whether the oracle should permit shared
+regions according to writer permissions while rejecting writes to other
+partitions and all other pages. No answer has been received yet.
+
+### Scope remaining
+
+This is a host conformance block, not completed milestone 0.5. Neither engine
+is embedded in a kernel yet. Page allocators, journalled AP module work, the
+event layout/native imports, in-kernel conformance and module migration with
+host debt remain unimplemented. `tests/m05.sh` does not exist and has not passed.
+No placeholder kernel implementation or replacement acceptance test was added.
+
+### Verbatim baseline PASS output
+
+```text
+PASS 1 boot records: COM1 time cpus=0,1, COM2 graph cpus=2,3, table reserved cpus=4,5; QMP RIP: cpu0=0x1102bda cpu1=0x110303b cpu2=0x1011c6d3 cpu3=0x1011c6d3 cpu4=0xfd0a9 cpu5=0xfd0a9; table CPUs outside paging: True
+PASS 2a 1000 letters each way: time received LETTERS from=graph to=time data=1000 bad=0 corrupt=0; graph received LETTERS from=time to=graph data=1000 bad=0 corrupt=0
+PASS 2b full ring met and resumed: time->graph full_waits=6, graph->time full_waits=2
+PASS 3 heartbeat 30 s mutual: time beats t=2..32 (31 lines, all hear graph: True); graph beats t=2..32 (31 lines, all hear time: True)
+PASS 2c corruption detected, reported, reset, traffic resumes: CORRUPT kernel=time ring=graph->time reason=3 epoch=1 | REPORT kernel=graph from=time ring=graph->time reason=3 epoch=1 | RESET kernel=graph ring=graph->time epoch=2 | RESYNC kernel=time ring=graph->time epoch=2 | recv_graph after resync reached 1383
+PASS 4 restart graph from second image: BOOT kernel=graph gen=2 cpus=2,3 mem=10000000-30000000 reason=leader | RESUME kernel=graph ring=time->graph last_seq=1394 epoch=1 | graph partition bytes at 0x10100000 equal graph-g2.elf (130063 bytes) except the release word: True | time seq_graph 1383 -> 2636, graph recv_time [5] -> [71] | gap lines: []
+PASS 5 successor detects silence and restarts time: QMP after halt: cpu0 HLT=True IF=0 rip=0x110414a cpu1 HLT=True IF=0 rip=0x110414a | SILENT kernel=graph peer=time letter_age=53 word_age=50 confirmation=skipped-third-partition-empty | TAKEOVER kernel=graph peer=time gen=1 start rc=2 leader=graph successor=time | BOOT kernel=time gen=1 cpus=0,1 mem=1000000-10000000 reason=restart-by-successor starter=1
+PASS 6 time replays its journal to the published state hash: HALT hash=f83ab8d1eba55d46dd4d3b36a4940de1cdd7dee482ef79aebb0302c82cbedf94 index=3533; status page in memory: index=3533 hash=f83ab8d1eba55d46dd4d3b36a4940de1cdd7dee482ef79aebb0302c82cbedf94; REPLAY kernel=time entries=3533 journal=3538 published=f83ab8d1eba55d46dd4d3b36a4940de1cdd7dee482ef79aebb0302c82cbedf94 replayed=f83ab8d1eba55d46dd4d3b36a4940de1cdd7dee482ef79aebb0302c82cbedf94 match=yes
+PASS 5b both kernels hear each other after the takeover: HB kernel=time t=43 beat=43 hears=time,graph
+PASS 7 invariant 2: inv2 ok /home/ubuntu/m05/build/time.elf inv2 ok /home/ubuntu/m05/build/graph-g1.elf inv2 ok /home/ubuntu/m05/build/graph-g2.elf | planted: bad-apic-base.elf rejected=True .text+0x1100009: wrmsr to MSR 0x1b (allowed: 0xc0000080 IA32_EFER); bad-icr.elf rejected=True .text+0x1100000: names the APIC ICR: 'mov    $0xfee00300,%eax'; bad-vmx.elf rejected=True .text+0x1100000: forbidden instruction 'vmxon  (%rax)'
+m0: 10/10 checks passed
+```
+
+### Final host rerun after the snapshot return-code correction
+
+Both commands exited 0 with 34 modules passed and 0 failed. The pinned build
+configuration reported WASI and fast interpreter disabled, bulk memory enabled,
+and reference types disabled. `git diff --check` found no whitespace errors.
+The following is the complete stdout/stderr of the two host runs, first wasm3,
+then iwasm, with executable paths set as in shared/wasm/README.md.
+
+```text
+ENGINE wasm3: Wasm3 v0.9.2 on x86_64
+PASS modules/f64-bits.wat:add['0x3ff0000000000000', '0x3ca0000000000000']
+PASS modules/f64-bits.wat:add['0x3ff0000000000001', '0x3ca0000000000000']
+PASS modules/f64-bits.wat:add['0x0000000000000001', '0x0000000000000001']
+PASS modules/f64-bits.wat:add['0x000fffffffffffff', '0x0000000000000001']
+PASS modules/f64-bits.wat:add['0x7fefffffffffffff', '0x7fefffffffffffff']
+PASS modules/f64-bits.wat:sub['0x3ff0000000000001', '0x3ff0000000000000']
+PASS modules/f64-bits.wat:sub['0x0000000000000002', '0x0000000000000001']
+PASS modules/f64-bits.wat:sub['0x0010000000000000', '0x0000000000000001']
+PASS modules/f64-bits.wat:mul['0x3ff8000000000000', '0x4000000000000000']
+PASS modules/f64-bits.wat:mul['0x0000000000000001', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:mul['0x0000000000000003', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:mul['0x0010000000000000', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:div['0x3ff0000000000000', '0x4008000000000000']
+PASS modules/f64-bits.wat:div['0x0000000000000003', '0x4000000000000000']
+PASS modules/f64-bits.wat:div['0x0010000000000000', '0x4000000000000000']
+PASS modules/f64-bits.wat:sqrt['0x4000000000000000']
+PASS modules/f64-bits.wat:sqrt['0x0000000000000001']
+PASS modules/f64-bits.wat:sqrt['0x0010000000000000']
+PASS modules/f64-bits.wat:sqrt['0x8000000000000000']
+PASS modules/f64-bits.wat:min['0x0000000000000000', '0x8000000000000000']
+PASS modules/f64-bits.wat:min['0x8000000000000000', '0x0000000000000000']
+PASS modules/f64-bits.wat:max['0x0000000000000000', '0x8000000000000000']
+PASS modules/f64-bits.wat:max['0x8000000000000000', '0x0000000000000000']
+PASS modules/f64-bits.wat:nan['0xbff0000000000000']
+PASS modules/f64-bits.wat:nan['0x7ff8000000001234']
+PASS modules/f64-bits.wat:i32_s['0x41dfffffffc00000']
+PASS modules/f64-bits.wat:i32_s['0x41e0000000000000']
+PASS modules/f64-bits.wat:i32_u['0x41efffffffe00000']
+PASS modules/f64-bits.wat:i32_u['0x41f0000000000000']
+PASS modules/f64-bits.wat:i64_s['0x43dfffffffffffff']
+PASS modules/f64-bits.wat:i64_s['0x43e0000000000000']
+PASS modules/f64-bits.wat:i64_u['0x43efffffffffffff']
+PASS modules/f64-bits.wat:i64_u['0x43f0000000000000']
+PASS modules/f64-bits.wat:i32_s['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i32_u['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i64_s['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i64_u['0x7ff8000000000000']
+PASS modules/bulk-copy.wat:right[]
+PASS modules/bulk-copy.wat:left[]
+PASS modules/bulk-copy.wat:empty[]
+PASS modules/bulk-copy.wat:source_oob[]
+PASS modules/bulk-copy.wat:destination_oob[]
+PASS modules/bulk-copy.wat:empty_oob[]
+PASS modules/bulk-copy.wat:wrap_oob[]
+PASS modules/bulk-fill.wat:test[]
+PASS modules/bulk-fill.wat:empty[]
+PASS modules/bulk-fill.wat:oob[]
+PASS modules/bulk-fill.wat:empty_oob[]
+PASS modules/bulk-fill.wat:wrap_oob[]
+PASS modules/bulk-init-drop.wat:test[]
+PASS modules/bulk-init-drop.wat:source_oob[]
+PASS modules/bulk-init-drop.wat:destination_oob[]
+PASS modules/bulk-init-drop.wat:dropped[]
+PASS modules/bulk-init-drop.wat:empty_source_oob[]
+PASS modules/bulk-init-drop.wat:empty_destination_oob[]
+PASS modules/reject-datacount-missing.wat: reject at contract load gate
+PASS modules/reject-datacount-wrong-count.wat: reject at contract load gate
+PASS modules/reject-datacount-after-code.wat: reject at contract load gate
+PASS modules/reject-datacount-duplicate.wat: reject at contract load gate
+PASS modules/call-depth.wat:test[1023]
+PASS modules/call-runaway.wat:test[]
+PASS modules/value-stack.wat:test[64, 1]
+PASS modules/memory-grow.wat:test[2]
+PASS modules/memory-grow.wat:test[3]
+PASS modules/mutable-globals.wat:test[]
+PASS modules/i32-div-zero.wat:test[]
+PASS modules/i64-div-zero.wat:test[]
+PASS modules/i32-div-overflow.wat:test[]
+PASS modules/i64-div-overflow.wat:test[]
+PASS modules/unreachable.wat:test[]
+PASS modules/memory-bounds.wat:load[]
+PASS modules/memory-bounds.wat:store[]
+PASS modules/memory-bounds.wat:wrap[]
+PASS modules/indirect-type.wat:test[]
+PASS modules/nan.wat:f32_canonical[]
+PASS modules/nan.wat:f64_canonical[]
+PASS modules/nan.wat:payload[]
+PASS modules/nan.wat:neg[]
+PASS modules/nan.wat:unordered[]
+PASS modules/reject-sign-extension.wat: reject at contract load gate
+PASS modules/reject-saturating-float-to-int.wat: reject at contract load gate
+PASS modules/reject-multi-value.wat: reject at contract load gate
+PASS modules/reject-reference-types.wat: reject at contract load gate
+PASS modules/reject-simd.wat: reject at contract load gate
+PASS modules/reject-threads.wat: reject at contract load gate
+PASS modules/reject-exceptions.wat: reject at contract load gate
+PASS modules/reject-tail-call.wat: reject at contract load gate
+PASS modules/reject-memory64.wat: reject at contract load gate
+PASS modules/reject-multi-memory.wat: reject at contract load gate
+PASS modules/reject-extended-const.wat: reject at contract load gate
+PASS modules/abi-echo.wat:test[]
+PASS modules/snapshot.wat:checkpoint[3]
+PASS modules/snapshot.wat:checkpoint[4]
+ENGINE iwasm: iwasm 2.2.0
+PASS snapshot wasm3 -> iwasm: 65536 bytes, step 4
+PASS snapshot iwasm -> wasm3: 65536 bytes, step 4
+34 modules passed; 0 failed
+Scope: CLI contract host; ABI uses an in-module host fixture. See README.
+ENGINE iwasm: iwasm 2.2.0
+PASS modules/f64-bits.wat:add['0x3ff0000000000000', '0x3ca0000000000000']
+PASS modules/f64-bits.wat:add['0x3ff0000000000001', '0x3ca0000000000000']
+PASS modules/f64-bits.wat:add['0x0000000000000001', '0x0000000000000001']
+PASS modules/f64-bits.wat:add['0x000fffffffffffff', '0x0000000000000001']
+PASS modules/f64-bits.wat:add['0x7fefffffffffffff', '0x7fefffffffffffff']
+PASS modules/f64-bits.wat:sub['0x3ff0000000000001', '0x3ff0000000000000']
+PASS modules/f64-bits.wat:sub['0x0000000000000002', '0x0000000000000001']
+PASS modules/f64-bits.wat:sub['0x0010000000000000', '0x0000000000000001']
+PASS modules/f64-bits.wat:mul['0x3ff8000000000000', '0x4000000000000000']
+PASS modules/f64-bits.wat:mul['0x0000000000000001', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:mul['0x0000000000000003', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:mul['0x0010000000000000', '0x3fe0000000000000']
+PASS modules/f64-bits.wat:div['0x3ff0000000000000', '0x4008000000000000']
+PASS modules/f64-bits.wat:div['0x0000000000000003', '0x4000000000000000']
+PASS modules/f64-bits.wat:div['0x0010000000000000', '0x4000000000000000']
+PASS modules/f64-bits.wat:sqrt['0x4000000000000000']
+PASS modules/f64-bits.wat:sqrt['0x0000000000000001']
+PASS modules/f64-bits.wat:sqrt['0x0010000000000000']
+PASS modules/f64-bits.wat:sqrt['0x8000000000000000']
+PASS modules/f64-bits.wat:min['0x0000000000000000', '0x8000000000000000']
+PASS modules/f64-bits.wat:min['0x8000000000000000', '0x0000000000000000']
+PASS modules/f64-bits.wat:max['0x0000000000000000', '0x8000000000000000']
+PASS modules/f64-bits.wat:max['0x8000000000000000', '0x0000000000000000']
+PASS modules/f64-bits.wat:nan['0xbff0000000000000']
+PASS modules/f64-bits.wat:nan['0x7ff8000000001234']
+PASS modules/f64-bits.wat:i32_s['0x41dfffffffc00000']
+PASS modules/f64-bits.wat:i32_s['0x41e0000000000000']
+PASS modules/f64-bits.wat:i32_u['0x41efffffffe00000']
+PASS modules/f64-bits.wat:i32_u['0x41f0000000000000']
+PASS modules/f64-bits.wat:i64_s['0x43dfffffffffffff']
+PASS modules/f64-bits.wat:i64_s['0x43e0000000000000']
+PASS modules/f64-bits.wat:i64_u['0x43efffffffffffff']
+PASS modules/f64-bits.wat:i64_u['0x43f0000000000000']
+PASS modules/f64-bits.wat:i32_s['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i32_u['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i64_s['0x7ff8000000000000']
+PASS modules/f64-bits.wat:i64_u['0x7ff8000000000000']
+PASS modules/bulk-copy.wat:right[]
+PASS modules/bulk-copy.wat:left[]
+PASS modules/bulk-copy.wat:empty[]
+PASS modules/bulk-copy.wat:source_oob[]
+PASS modules/bulk-copy.wat:destination_oob[]
+PASS modules/bulk-copy.wat:empty_oob[]
+PASS modules/bulk-copy.wat:wrap_oob[]
+PASS modules/bulk-fill.wat:test[]
+PASS modules/bulk-fill.wat:empty[]
+PASS modules/bulk-fill.wat:oob[]
+PASS modules/bulk-fill.wat:empty_oob[]
+PASS modules/bulk-fill.wat:wrap_oob[]
+PASS modules/bulk-init-drop.wat:test[]
+PASS modules/bulk-init-drop.wat:source_oob[]
+PASS modules/bulk-init-drop.wat:destination_oob[]
+PASS modules/bulk-init-drop.wat:dropped[]
+PASS modules/bulk-init-drop.wat:empty_source_oob[]
+PASS modules/bulk-init-drop.wat:empty_destination_oob[]
+PASS modules/reject-datacount-missing.wat: reject at contract load gate
+PASS modules/reject-datacount-wrong-count.wat: reject at contract load gate
+PASS modules/reject-datacount-after-code.wat: reject at contract load gate
+PASS modules/reject-datacount-duplicate.wat: reject at contract load gate
+PASS modules/call-depth.wat:test[1023]
+PASS modules/call-runaway.wat:test[]
+PASS modules/value-stack.wat:test[64, 1]
+PASS modules/memory-grow.wat:test[2]
+PASS modules/memory-grow.wat:test[3]
+PASS modules/mutable-globals.wat:test[]
+PASS modules/i32-div-zero.wat:test[]
+PASS modules/i64-div-zero.wat:test[]
+PASS modules/i32-div-overflow.wat:test[]
+PASS modules/i64-div-overflow.wat:test[]
+PASS modules/unreachable.wat:test[]
+PASS modules/memory-bounds.wat:load[]
+PASS modules/memory-bounds.wat:store[]
+PASS modules/memory-bounds.wat:wrap[]
+PASS modules/indirect-type.wat:test[]
+PASS modules/nan.wat:f32_canonical[]
+PASS modules/nan.wat:f64_canonical[]
+PASS modules/nan.wat:payload[]
+PASS modules/nan.wat:neg[]
+PASS modules/nan.wat:unordered[]
+PASS modules/reject-sign-extension.wat: reject at contract load gate
+PASS modules/reject-saturating-float-to-int.wat: reject at contract load gate
+PASS modules/reject-multi-value.wat: reject at contract load gate
+PASS modules/reject-reference-types.wat: reject at contract load gate
+PASS modules/reject-simd.wat: reject at contract load gate
+PASS modules/reject-threads.wat: reject at contract load gate
+PASS modules/reject-exceptions.wat: reject at contract load gate
+PASS modules/reject-tail-call.wat: reject at contract load gate
+PASS modules/reject-memory64.wat: reject at contract load gate
+PASS modules/reject-multi-memory.wat: reject at contract load gate
+PASS modules/reject-extended-const.wat: reject at contract load gate
+PASS modules/abi-echo.wat:test[]
+PASS modules/snapshot.wat:checkpoint[3]
+PASS modules/snapshot.wat:checkpoint[4]
+ENGINE wasm3: Wasm3 v0.9.2 on x86_64
+PASS snapshot iwasm -> wasm3: 65536 bytes, step 4
+PASS snapshot wasm3 -> iwasm: 65536 bytes, step 4
+34 modules passed; 0 failed
+Scope: CLI contract host; ABI uses an in-module host fixture. See README.
+```

@@ -2,12 +2,55 @@
   "schema_version": 1,
   "toolchain": {
     "wabt": "1.0.36",
-    "wasm3": "0.5.0",
+    "wasm3": "0.9.2",
     "iwasm": "2.2.0"
   },
   "stack_bytes": 262144,
   "timeout_seconds": 15,
   "modules": [
+    {
+      "file": "modules/f64-bits.wat",
+      "spec": ["f64.wast", "conversions.wast"],
+      "cases": [
+        {"export":"add","args":["0x3ff0000000000000","0x3ca0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff0000000000000"}]},
+        {"export":"add","args":["0x3ff0000000000001","0x3ca0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff0000000000002"}]},
+        {"export":"add","args":["0x0000000000000001","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"add","args":["0x000fffffffffffff","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0010000000000000"}]},
+        {"export":"add","args":["0x7fefffffffffffff","0x7fefffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0x7ff0000000000000"}]},
+        {"export":"sub","args":["0x3ff0000000000001","0x3ff0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3cb0000000000000"}]},
+        {"export":"sub","args":["0x0000000000000002","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000001"}]},
+        {"export":"sub","args":["0x0010000000000000","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x000fffffffffffff"}]},
+        {"export":"mul","args":["0x3ff8000000000000","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x4008000000000000"}]},
+        {"export":"mul","args":["0x0000000000000001","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"mul","args":["0x0000000000000003","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"mul","args":["0x0010000000000000","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0008000000000000"}]},
+        {"export":"div","args":["0x3ff0000000000000","0x4008000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3fd5555555555555"}]},
+        {"export":"div","args":["0x0000000000000003","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"div","args":["0x0010000000000000","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0008000000000000"}]},
+        {"export":"sqrt","args":["0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff6a09e667f3bcd"}]},
+        {"export":"sqrt","args":["0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x1e60000000000000"}]},
+        {"export":"sqrt","args":["0x0010000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x2000000000000000"}]},
+        {"export":"sqrt","args":["0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"min","args":["0x0000000000000000","0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"min","args":["0x8000000000000000","0x0000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"max","args":["0x0000000000000000","0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"max","args":["0x8000000000000000","0x0000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"nan","args":["0xbff0000000000000"],"outcome":"ok","returns":[{"type":"i32","value":"0x00000001"}]},
+        {"export":"nan","args":["0x7ff8000000001234"],"outcome":"ok","returns":[{"type":"i32","value":"0x00000001"}]},
+        {"export":"i32_s","args":["0x41dfffffffc00000"],"outcome":"ok","returns":[{"type":"i32","value":"0x7fffffff"}]},
+        {"export":"i32_s","args":["0x41e0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i32_u","args":["0x41efffffffe00000"],"outcome":"ok","returns":[{"type":"i32","value":"0xffffffff"}]},
+        {"export":"i32_u","args":["0x41f0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i64_s","args":["0x43dfffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0x7ffffffffffffc00"}]},
+        {"export":"i64_s","args":["0x43e0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i64_u","args":["0x43efffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0xfffffffffffff800"}]},
+        {"export":"i64_u","args":["0x43f0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i32_s","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i32_u","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i64_s","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i64_u","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"}
+      ]
+    },
     {
       "file": "modules/bulk-copy.wat",
       "cases": [
@@ -666,7 +709,7 @@
         "pages": 1,
         "live_bytes": 8,
         "tail_byte": 0,
-        "next_step_return": 70,
+        "next_step_return": 0,
         "next_state": 300647710724,
         "cross_engine_required": true
       }

@@ -24,6 +24,7 @@ TRAPS = {
     'memory-out-of-bounds': r'out of bounds memory access|memory access out of bounds',
     'integer-divide-by-zero': r'integer divide by zero|integer division by zero',
     'integer-overflow': r'integer overflow',
+    'invalid-conversion-to-integer': r'invalid conversion to integer|invalid conversion to integer from NaN',
     'unreachable': r'unreachable',
     'indirect-call-type-mismatch': r'indirect call type mismatch|indirect call signature mismatch',
     'stack-exhaustion': r'stack overflow|call stack exhausted|stack exhaustion',
@@ -253,7 +254,8 @@ class Suite:
             command = [exe, '--interp', f'--stack-size={stack}', '--heap-size=0', '-f', case['export'], wasm]
         else:
             command = [exe, '--stack-size', str(stack), '--func', case['export'], wasm]
-        code, output = process(command + [str(a) for a in case.get('args', [])],
+        code, output = process(command + [str(int(a, 0) if isinstance(a, str) else a)
+                                          for a in case.get('args', [])],
                                self.expected['timeout_seconds'])
         if case['outcome'] == 'trap':
             if code != 1 or not re.search(TRAPS[case['trap']], output, re.I):
@@ -273,7 +275,8 @@ class Suite:
             values = re.findall(r'(?m)^Result: ([-+]?\d+)\s*$', output)
             actual = [(expected[i]['type'] if i < len(expected) else '?', int(value))
                       for i, value in enumerate(values)]
-        wanted = [(item['type'], item['value']) for item in expected]
+        wanted = [(item['type'], int(item['value'], 0) if isinstance(item['value'], str)
+                   else item['value']) for item in expected]
         def normalized(values):
             return [(kind, value % (1 << {'i32': 32, 'i64': 64}[kind])) for kind, value in values]
         if len(actual) != len(wanted) or normalized(actual) != normalized(wanted):

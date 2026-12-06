@@ -12,15 +12,28 @@ Install these exact versions outside this repository:
 | Tool | Pin | Configuration |
 | --- | --- | --- |
 | WABT `wat2wasm`, `wasm-validate` | [1.0.36](https://github.com/WebAssembly/wabt/tree/1.0.36) | Both tools must report exactly `1.0.36` |
-| wasm3 CLI | [v0.5.0](https://github.com/wasm3/wasm3/tree/v0.5.0) | Interpreter, floating point enabled |
+| wasm3 CLI | [28ecb9af6d2040e474a70f7cb7f43666740141fb](https://github.com/wasm3/wasm3/tree/28ecb9af6d2040e474a70f7cb7f43666740141fb) (reports 0.9.2) | Interpreter, floating point enabled, no WASI |
 | WAMR `iwasm` | [WAMR-2.2.0](https://github.com/bytecodealliance/wasm-micro-runtime/tree/WAMR-2.2.0) | Classic interpreter; `WAMR_BUILD_INTERP=1`, `WAMR_BUILD_FAST_INTERP=0`, `WAMR_BUILD_AOT=0`, `WAMR_BUILD_JIT=0`, `WAMR_BUILD_FAST_JIT=0`, `WAMR_BUILD_BULK_MEMORY=1` |
 | Python | 3.9 or later | Standard library only |
 
-The engine pins are comparison targets, **not a claim that these releases pass**.
-Missing bulk operations, insufficient depth, crashes, and other mismatches fail
-normally. A version string does not prove WAMR build options; retain the build
-configuration with CI results. No engine or toolchain is downloaded or built by
-the runner. No builds or engine executions were performed when adding this set.
+Build on the Linux stand with `sh tools/build-wasm-host.sh`. WAMR's release
+resolves to commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`. The script disables
+WAMR SIMD, reference types and WASI, and records CMake's configuration in its
+output. The load gate still enforces the complete restricted profile.
+The runner never downloads tools. A version string alone does not prove the
+source commit or build options; use the pinned build script and retain its output.
+The previous wasm3 v0.5.0 pin fails passive data, growth and reverse snapshot
+restoration. The new pin passes the host suite; this is not evidence of kernel
+embedding conformance. See `docs/briefs/m05-log.md` for stand results.
+
+After building, set executable paths before running:
+
+```sh
+export WAT2WASM="$PWD/deps/wabt-1.0.36/bin/wat2wasm"
+export WASM_VALIDATE="$PWD/deps/wabt-1.0.36/bin/wasm-validate"
+export WASM3_BIN="$PWD/build/wasm3-current/wasm3"
+export IWASM_BIN="$PWD/build/wamr/iwasm"
+```
 
 ```sh
 shared/wasm/run.sh wasm3
@@ -75,7 +88,7 @@ The JSON manifest lists all module files and must match the directory exactly.
    Reconstruct the full 65536-byte image from that lossless encoding. Add a
    temporary passive segment and a restore function which copies the entire
    image into a fresh instance on the other engine, drops the transport segment,
-   and calls step 4 without calling `amae_init`. Compare both its return (70)
+   and calls step 4 without calling `amae_init`. Compare both its return (0)
    and complete encoded state with uninterrupted execution on the sender and
    the JSON oracle. Run the reverse direction too. This tests cross-engine
    memory portability, not an engine-specific snapshot API.
@@ -150,6 +163,15 @@ modulo the corresponding width because CLI renderings differ. Floats are checked
 inside Wasm and return integer predicates. Arbitrary arithmetic NaN payloads and
 NaN signs are not required to match across engines.
 
+`f64-bits.wat` accepts integer bit patterns and returns `i64.reinterpret_f64`
+results. Its JSON oracle contains exact hexadecimal patterns for add, subtract,
+multiply, divide and square root, including normals, subnormals, ties-to-even,
+normal/subnormal boundaries, overflow, and both operand orders of signed-zero
+min/max. MVP signed and unsigned conversions to i32/i64 check the last
+representable in-range inputs, overflow and NaN traps. Arithmetic NaNs are
+checked only with `x != x`. Hexadecimal strings in the manifest are converted
+to integers before CLI invocation and compared modulo the declared result width.
+
 `call-depth` enters the exported recursive function with 1023 remaining calls:
 including the initial call, exactly 1024 Wasm frames coexist. There is no wrapper
 frame. Runaway recursion is non-tail and has no explicit `unreachable` escape.
@@ -191,9 +213,10 @@ those embedding paths separately; the CLI fixture is not a substitute.
 
 ## Contract decisions and open questions
 
-- The checked-in design still names wasmi, includes `now_ns`, and permits state
-  in mutable globals. This set follows the brief: WAMR, exactly seven listed
-  imports, and a snapshot fixture with state only in memory.
+- The current English design names WAMR, has exactly seven listed imports,
+  and requires a memory-only snapshot. The snapshot fixture follows this rule.
+  The separate mutable-global instruction test exercises engine semantics;
+  it is not a migratable Amae application.
 - All unspecified ABI scalars (`to`, `kind`, `gen`, `slot`, pointer, length,
   capacity, stream) are interpreted as `i32`; only `deadline_ns` is `i64`.
   `console` returns nothing. Production status codes and allocation policy are

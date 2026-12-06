@@ -26,6 +26,14 @@ tests/m0.sh     # milestone 0 acceptance test in QEMU, about three minutes
 
 The acceptance test checks everything from outside the guest: the serial port output, CPU state through QMP, and memory snapshots.
 
+The milestone 0.5 host conformance tools are built on the same Linux stand with
+`sh tools/build-wasm-host.sh` (CMake and curl required). Pins: wasm3 commit
+`28ecb9af6d2040e474a70f7cb7f43666740141fb` (0.9.2), WAMR classic interpreter
+release `WAMR-2.2.0` (commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`), and
+WABT `1.0.36`. See [shared/wasm/README.md](shared/wasm/README.md) for executable
+paths, configuration and the limits of the host tests. These tools do not yet
+embed either engine in the kernel images.
+
 ## License
 
 Apache License 2.0.
