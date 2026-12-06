@@ -1,0 +1,32 @@
+;; Full seven-import Amae ABI, with an event echoed byte-for-byte twice.
+;; Expected: ok: amae_init()=0, amae_alloc(5)=64, amae_step(64,5)=23.
+;; Host observes console(1,64,5,"hello"), letter_send(7,9,64,5,"hello").
+;; Other imports are exercised by init; fixture return codes are in expected.json.
+(module
+  (import "amae" "letter_send" (func $letter_send (param i32 i32 i32 i32) (result i32)))
+  (import "amae" "timer_set" (func $timer_set (param i64) (result i32)))
+  (import "amae" "lineage_read" (func $lineage_read (param i32 i32 i32) (result i32)))
+  (import "amae" "lineage_write" (func $lineage_write (param i32 i32) (result i32)))
+  (import "amae" "slot_stop" (func $slot_stop (param i32) (result i32)))
+  (import "amae" "slot_start" (func $slot_start (param i32 i32) (result i32)))
+  (import "amae" "console" (func $console (param i32 i32 i32)))
+  (memory (export "memory") 1)
+  (func $init (export "amae_init") (result i32)
+    (i32.store (i32.const 0) (i32.const 64))
+    (if (i32.ne (call $timer_set (i64.const 4294967297)) (i32.const 11)) (then unreachable))
+    (if (i32.ne (call $lineage_read (i32.const 7) (i32.const 4096) (i32.const 4)) (i32.const 4)) (then unreachable))
+    (if (i32.ne (i32.load (i32.const 4096)) (i32.const 0x64656573)) (then unreachable))
+    (if (i32.ne (call $lineage_write (i32.const 4096) (i32.const 4)) (i32.const 12)) (then unreachable))
+    (if (i32.ne (call $slot_stop (i32.const 2)) (i32.const 13)) (then unreachable))
+    (if (i32.ne (call $slot_start (i32.const 2) (i32.const 7)) (i32.const 14)) (then unreachable))
+    (i32.const 0))
+  (func $alloc (export "amae_alloc") (param $len i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (i32.load (i32.const 0)))
+    (if (i32.gt_u (local.get $len) (i32.sub (i32.const 1024) (local.get $ptr)))
+      (then (return (i32.const -1))))
+    (i32.store (i32.const 0) (i32.add (local.get $ptr) (local.get $len)))
+    (local.get $ptr))
+  (func $step (export "amae_step") (param $ptr i32) (param $len i32) (result i32)
+    (call $console (i32.const 1) (local.get $ptr) (local.get $len))
+    (call $letter_send (i32.const 7) (i32.const 9) (local.get $ptr) (local.get $len))))
