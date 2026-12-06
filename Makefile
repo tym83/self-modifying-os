@@ -1,0 +1,74 @@
+# Builds the handoff blob, the kernels and the boot ISO.
+# Run on the stand VM, not on a workstation (see README.md).
+#
+# Pinned tools: gcc/binutils of Ubuntu 24.04, SBCL 2:2.2.9-1ubuntu2 (runs the
+# Lisp compiler of the graph kernel), Limine 11.4.1 (binary release), QEMU 8.2.2.
+
+B := build
+LIMINE_DIR ?= $(HOME)/tools/limine-11.4.1
+SBCL_VERSION := 2.2.9.debian
+SPEC_H := shared/gen/selfos.h
+
+HO_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fpie -fvisibility=hidden \
+	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-jump-tables \
+	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror
+TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno-pie -mcmodel=small \
+	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror
+LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
+
+.PHONY: all check clean
+all: $(B)/selfos.iso
+
+check: all
+	tools/check-shared.sh
+	tools/check-inv2.sh $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf
+
+# ---- handoff blob: linked at two bases; identical bytes prove position independence
+HO_SRC := shared/handoff/handoff.c shared/handoff/handoff_head.S shared/handoff/handoff.ld $(SPEC_H)
+$(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
+	mkdir -p $(B)/handoff
+	gcc $(HO_CFLAGS) -c shared/handoff/handoff.c -o $(B)/handoff/handoff.o
+	gcc $(HO_CFLAGS) -c shared/handoff/handoff_head.S -o $(B)/handoff/head.o
+	ld $(LDFLAGS) -T shared/handoff/handoff.ld --defsym=BASE=0 -o $(B)/handoff/h0.elf $(B)/handoff/head.o $(B)/handoff/handoff.o
+	ld $(LDFLAGS) -T shared/handoff/handoff.ld --defsym=BASE=0x200000 -o $(B)/handoff/h1.elf $(B)/handoff/head.o $(B)/handoff/handoff.o
+	objcopy -O binary -j .blob $(B)/handoff/h0.elf $(B)/handoff/h0.bin
+	objcopy -O binary -j .blob $(B)/handoff/h1.elf $(B)/handoff/h1.bin
+	cmp $(B)/handoff/h0.bin $(B)/handoff/h1.bin || { echo "handoff blob depends on its load address"; exit 1; }
+	cp $(B)/handoff/h0.bin $@
+	@got=$$(sha256sum $@ | cut -d' ' -f1); want=$$(cut -d' ' -f1 shared/handoff/ACCEPTED); \
+	if [ "$$got" != "$$want" ]; then \
+		if [ -n "$$ACCEPT_HANDOFF" ]; then echo "$$got  handoff.bin" > shared/handoff/ACCEPTED; echo "accepted handoff $$got"; \
+		else echo "handoff blob $$got is not the accepted version $$want (shared/handoff/ACCEPTED)"; rm -f $@; exit 1; fi; fi
+
+# ---- time (C)
+TIME_C := $(wildcard kernels/time/*.c)
+TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
+$(B)/time/%.o: kernels/time/%.c kernels/time/kernel.h $(SPEC_H)
+	mkdir -p $(B)/time
+	gcc $(TIME_CFLAGS) -c $< -o $@
+$(B)/time/boot_s.o: kernels/time/boot.S $(B)/handoff.bin
+	mkdir -p $(B)/time
+	gcc $(TIME_CFLAGS) -DHANDOFF_BIN='"$(B)/handoff.bin"' -c $< -o $@
+$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld
+	ld $(LDFLAGS) -T kernels/time/linker.ld -o $@ $(TIME_OBJ)
+
+# ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
+# different generation numbers
+LISPC := $(wildcard tools/lispc/*.lisp)
+GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
+	kernels/graph/stubs.lisp kernels/graph/kernel.lisp
+$(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin
+	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
+	nice sbcl --script tools/lispc/main.lisp $@ 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)
+
+# ---- boot ISO (BIOS, Limine)
+$(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.conf
+	mkdir -p $(B)/iso/boot/limine
+	cp $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf $(B)/iso/boot/
+	cp boot/limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin $(B)/iso/boot/limine/
+	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
+		-boot-info-table -o $@ $(B)/iso 2>/dev/null
+	$(LIMINE_DIR)/limine bios-install $@ 2>/dev/null
+
+clean:
+	rm -rf build
