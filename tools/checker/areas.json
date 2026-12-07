@@ -1,0 +1,34 @@
+{
+  "comment": "Area list of invariant 8 (design 6.7). Changing this file is itself a change to a protected area.",
+  "cr3_writers": ["paging_load", "_start32", "paging-load"],
+  "protected_files": [
+    "shared/handoff/", "shared/machine/", "shared/spec.md", "shared/gen/", "boot/", "tools/", "tests/",
+    "Makefile"
+  ],
+  "roots": {
+    "kernel protocol": {
+      "kernels/time": ["machine_service", "protocol_work", "machine_answer"],
+      "kernels/graph": ["machine-service", "protocol-work", "machine-answer"]
+    },
+    "handoff code": {
+      "kernels/time": ["ho_start_partition", "ho_stop_cpus", "start_partition", "boot_start_others"],
+      "kernels/graph": ["%handoff", "takeover", "takeover-start"]
+    },
+    "partition table": {
+      "kernels/time": ["ptable_seal", "ptable_check", "time_cold_main"],
+      "kernels/graph": ["ptable-seal", "find-image"]
+    },
+    "shared context area": {
+      "kernels/time": ["record_module_snapshot", "job_publish", "job_restore"],
+      "kernels/graph": ["wasm-work"]
+    },
+    "store and its read-write program": {
+      "kernels/time": ["lineage_service", "disk_service"],
+      "kernels/graph": ["lineage-service", "disk-service"]
+    }
+  },
+  "task_classes": {
+    "1": {"name": "kernel behaviour", "may_change_protected": false},
+    "2": {"name": "protected area, confirmed by the user outside the system", "may_change_protected": true}
+  }
+}
