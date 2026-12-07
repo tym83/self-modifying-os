@@ -2,6 +2,24 @@
 ;;; Constants and structure offsets for the Lisp kernels.
 
 (defconstant +spec-version+ #x1)
+(defconstant +amae-interface-version+ #x1)
+(defconstant +amae-default-budget+ #x2710)
+(defconstant +amae-absence-ns+ #x12A05F200)
+(defconstant +amae-enosys+ #x26)
+(defconstant +amae-einval+ #x16)
+(defconstant +amae-enomem+ #xC)
+(defconstant +amae-eagain+ #xB)
+(defconstant +amae-wait+ #x0)
+(defconstant +amae-more+ #x1)
+(defconstant +amae-stack-drift+ #x3)
+(defconstant +amae-exit-base+ #x100)
+(defconstant +event-start+ #x1)
+(defconstant +event-letter+ #x2)
+(defconstant +event-space+ #x3)
+(defconstant +event-timer+ #x4)
+(defconstant +event-answer+ #x5)
+(defconstant +event-presence+ #x6)
+(defconstant +event-continue+ #x7)
 (defconstant +kernel-time+ #x0)
 (defconstant +kernel-graph+ #x1)
 (defconstant +kernel-table+ #x2)
@@ -107,6 +125,46 @@
 (defconstant +handoff-fn-send-ipi+ #x28)
 (defconstant +handoff-fn-stop-cpus+ #x30)
 (defconstant +handoff-fn-start-partition+ #x38)
+
+(defconstant +sizeof-so-event+ 16)
+(defconstant +so-event-kind+ 0)
+(defconstant +so-event-flags+ 4)
+(defconstant +so-event-time-ns+ 8)
+
+(defconstant +sizeof-so-event-string+ 4)
+(defconstant +so-event-string-length+ 0)
+
+(defconstant +sizeof-so-event-start-prefix+ 8)
+(defconstant +so-event-start-prefix-interface-version+ 0)
+(defconstant +so-event-start-prefix-argument-count+ 4)
+
+(defconstant +sizeof-so-event-start-tail+ 40)
+(defconstant +so-event-start-tail-run-count+ 0)
+(defconstant +so-event-start-tail-round-budget+ 4)
+(defconstant +so-event-start-tail-memory-limit-pages+ 8)
+(defconstant +so-event-start-tail-absence-ns+ 12)
+(defconstant +so-event-start-tail-seed+ 20)
+(defconstant +so-event-start-tail-wall-clock-ns+ 28)
+(defconstant +so-event-start-tail-environment-count+ 36)
+
+(defconstant +sizeof-so-event-letter+ 12)
+(defconstant +so-event-letter-sender+ 0)
+(defconstant +so-event-letter-kind+ 4)
+(defconstant +so-event-letter-length+ 8)
+
+(defconstant +sizeof-so-event-space+ 4)
+(defconstant +so-event-space-instance+ 0)
+
+(defconstant +sizeof-so-event-timer+ 8)
+(defconstant +so-event-timer-deadline-ns+ 0)
+
+(defconstant +sizeof-so-event-answer+ 8)
+(defconstant +so-event-answer-request+ 0)
+(defconstant +so-event-answer-length+ 4)
+
+(defconstant +sizeof-so-event-presence+ 8)
+(defconstant +so-event-presence-instance+ 0)
+(defconstant +so-event-presence-state+ 4)
 
 (defconstant +sizeof-so-partition+ 48)
 (defconstant +so-partition-kernel+ 0)

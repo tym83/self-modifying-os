@@ -631,32 +631,32 @@
         "imports": {
           "letter_send": "(i32,i32,i32,i32)->i32",
           "timer_set": "(i64)->i32",
-          "lineage_read": "(i32,i32,i32)->i32",
-          "lineage_write": "(i32,i32)->i32",
-          "slot_stop": "(i32)->i32",
-          "slot_start": "(i32,i32)->i32",
+          "lineage_read": "(i32,i32)->i32",
+          "lineage_write": "(i32,i32,i32)->i32",
+          "slot_stop": "(i32,i32)->i32",
+          "slot_start": "(i32,i32,i32)->i32",
           "console": "(i32,i32,i32)->()"
         },
         "module": "amae",
         "returns": {
           "amae_init": 0,
           "amae_alloc": 64,
-          "amae_step": 23
+          "amae_step": 0
         },
         "host_returns": {
-          "timer_set": 11,
-          "lineage_read": 4,
-          "lineage_write": 12,
-          "slot_stop": 13,
-          "slot_start": 14,
-          "letter_send": 23
+          "timer_set": 0,
+          "lineage_read": 0,
+          "lineage_write": 0,
+          "slot_stop": 0,
+          "slot_start": 0,
+          "letter_send": 1
         },
         "events": [
           {
             "name": "console",
             "args": [
               1,
-              64,
+              92,
               5
             ],
             "bytes_hex": "68656c6c6f"
@@ -665,8 +665,8 @@
             "name": "letter_send",
             "args": [
               7,
-              9,
-              64,
+              1,
+              92,
               5
             ],
             "bytes_hex": "68656c6c6f"

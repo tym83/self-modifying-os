@@ -79,8 +79,9 @@ The JSON manifest lists all module files and must match the directory exactly.
    check its exact binary import/export signatures against `expected.json`.
    For CLI execution only, replace its seven imports with the typed Wasm host
    implementations in `fixtures/abi-host.wat.inc`. The fixture checks arguments,
-   the 64-bit deadline, host return values, lineage bytes, call counts, console
-   before letter delivery, and the two exact `hello` payloads. The original
+   the 64-bit deadline, host return values, four asynchronous request IDs,
+   deferred answer events, duplicate-answer rejection, continue return codes,
+   console before letter delivery, and the two exact `hello` payloads. The original
    module stays available for native embedding tests. This exercises Wasm-side
    ABI behavior; **it does not certify C/Lisp/Amae native import bindings**.
 4. **Snapshot transport.** Execute through step 3, extract the observed 8-byte
@@ -217,10 +218,12 @@ those embedding paths separately; the CLI fixture is not a substitute.
   and requires a memory-only snapshot. The snapshot fixture follows this rule.
   The separate mutable-global instruction test exercises engine semantics;
   it is not a migratable Amae application.
-- All unspecified ABI scalars (`to`, `kind`, `gen`, `slot`, pointer, length,
-  capacity, stream) are interpreted as `i32`; only `deadline_ns` is `i64`.
-  `console` returns nothing. Production status codes and allocation policy are
-  unspecified; the fixture's deterministic codes are test-host choices.
+- The version 1 event ABI, import signatures and status codes are specified
+  in `shared/spec.md` section "Module events", following `m05-events.md`.
+  The CLI fixture queues four asynchronous requests and delivers four separate
+  `answer` events containing -38, the milestone's not-available status.
+  `letter_send` returns 1 for sent; `amae_step` returns 0 for waiting or 1 for
+  more work. All unspecified import scalars are i32; the timer deadline is i64.
 - A call-depth count includes the entry Wasm function, but excludes host frames.
   Value-stack capacity counts live Wasm operand bytes, excluding frame metadata.
 - The page cap is a host-enforced per-module maximum, not a process heap limit.

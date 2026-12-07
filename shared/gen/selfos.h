@@ -2,8 +2,27 @@
 #ifndef SELFOS_SPEC_H
 #define SELFOS_SPEC_H
 #include <stdint.h>
+#include <stddef.h>
 
 #define SO_SPEC_VERSION 0x1ULL
+#define SO_AMAE_INTERFACE_VERSION 0x1ULL
+#define SO_AMAE_DEFAULT_BUDGET 0x2710ULL
+#define SO_AMAE_ABSENCE_NS 0x12A05F200ULL
+#define SO_AMAE_ENOSYS 0x26ULL
+#define SO_AMAE_EINVAL 0x16ULL
+#define SO_AMAE_ENOMEM 0xCULL
+#define SO_AMAE_EAGAIN 0xBULL
+#define SO_AMAE_WAIT 0x0ULL
+#define SO_AMAE_MORE 0x1ULL
+#define SO_AMAE_STACK_DRIFT 0x3ULL
+#define SO_AMAE_EXIT_BASE 0x100ULL
+#define SO_EVENT_START 0x1ULL
+#define SO_EVENT_LETTER 0x2ULL
+#define SO_EVENT_SPACE 0x3ULL
+#define SO_EVENT_TIMER 0x4ULL
+#define SO_EVENT_ANSWER 0x5ULL
+#define SO_EVENT_PRESENCE 0x6ULL
+#define SO_EVENT_CONTINUE 0x7ULL
 #define SO_KERNEL_TIME 0x0ULL
 #define SO_KERNEL_GRAPH 0x1ULL
 #define SO_KERNEL_TABLE 0x2ULL
@@ -106,6 +125,86 @@
 #define SO_HANDOFF_FN_STOP_CPUS 0x30ULL
 #define SO_HANDOFF_FN_START_PARTITION 0x38ULL
 
+struct so_event {
+    uint32_t kind;
+    uint32_t flags;
+    uint64_t time_ns;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event) == 16, "so_event size");
+_Static_assert(offsetof(struct so_event, kind) == 0, "so_event.kind offset");
+_Static_assert(offsetof(struct so_event, flags) == 4, "so_event.flags offset");
+_Static_assert(offsetof(struct so_event, time_ns) == 8, "so_event.time_ns offset");
+
+struct so_event_string {
+    uint32_t length;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_string) == 4, "so_event_string size");
+_Static_assert(offsetof(struct so_event_string, length) == 0, "so_event_string.length offset");
+
+struct so_event_start_prefix {
+    uint32_t interface_version;
+    uint32_t argument_count;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_start_prefix) == 8, "so_event_start_prefix size");
+_Static_assert(offsetof(struct so_event_start_prefix, interface_version) == 0, "so_event_start_prefix.interface_version offset");
+_Static_assert(offsetof(struct so_event_start_prefix, argument_count) == 4, "so_event_start_prefix.argument_count offset");
+
+struct so_event_start_tail {
+    uint32_t run_count;
+    uint32_t round_budget;
+    uint32_t memory_limit_pages;
+    uint64_t absence_ns;
+    uint64_t seed;
+    uint64_t wall_clock_ns;
+    uint32_t environment_count;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_start_tail) == 40, "so_event_start_tail size");
+_Static_assert(offsetof(struct so_event_start_tail, run_count) == 0, "so_event_start_tail.run_count offset");
+_Static_assert(offsetof(struct so_event_start_tail, round_budget) == 4, "so_event_start_tail.round_budget offset");
+_Static_assert(offsetof(struct so_event_start_tail, memory_limit_pages) == 8, "so_event_start_tail.memory_limit_pages offset");
+_Static_assert(offsetof(struct so_event_start_tail, absence_ns) == 12, "so_event_start_tail.absence_ns offset");
+_Static_assert(offsetof(struct so_event_start_tail, seed) == 20, "so_event_start_tail.seed offset");
+_Static_assert(offsetof(struct so_event_start_tail, wall_clock_ns) == 28, "so_event_start_tail.wall_clock_ns offset");
+_Static_assert(offsetof(struct so_event_start_tail, environment_count) == 36, "so_event_start_tail.environment_count offset");
+
+struct so_event_letter {
+    uint32_t sender;
+    uint32_t kind;
+    uint32_t length;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_letter) == 12, "so_event_letter size");
+_Static_assert(offsetof(struct so_event_letter, sender) == 0, "so_event_letter.sender offset");
+_Static_assert(offsetof(struct so_event_letter, kind) == 4, "so_event_letter.kind offset");
+_Static_assert(offsetof(struct so_event_letter, length) == 8, "so_event_letter.length offset");
+
+struct so_event_space {
+    uint32_t instance;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_space) == 4, "so_event_space size");
+_Static_assert(offsetof(struct so_event_space, instance) == 0, "so_event_space.instance offset");
+
+struct so_event_timer {
+    uint64_t deadline_ns;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_timer) == 8, "so_event_timer size");
+_Static_assert(offsetof(struct so_event_timer, deadline_ns) == 0, "so_event_timer.deadline_ns offset");
+
+struct so_event_answer {
+    uint32_t request;
+    uint32_t length;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_answer) == 8, "so_event_answer size");
+_Static_assert(offsetof(struct so_event_answer, request) == 0, "so_event_answer.request offset");
+_Static_assert(offsetof(struct so_event_answer, length) == 4, "so_event_answer.length offset");
+
+struct so_event_presence {
+    uint32_t instance;
+    uint32_t state;
+} __attribute__((packed, aligned(4)));
+_Static_assert(sizeof(struct so_event_presence) == 8, "so_event_presence size");
+_Static_assert(offsetof(struct so_event_presence, instance) == 0, "so_event_presence.instance offset");
+_Static_assert(offsetof(struct so_event_presence, state) == 4, "so_event_presence.state offset");
+
 struct so_partition {
     uint8_t kernel;
     uint8_t state;
@@ -122,6 +221,19 @@ struct so_partition {
     uint32_t pad1;
 };
 _Static_assert(sizeof(struct so_partition) == 48, "so_partition size");
+_Static_assert(offsetof(struct so_partition, kernel) == 0, "so_partition.kernel offset");
+_Static_assert(offsetof(struct so_partition, state) == 1, "so_partition.state offset");
+_Static_assert(offsetof(struct so_partition, ncpus) == 2, "so_partition.ncpus offset");
+_Static_assert(offsetof(struct so_partition, wake_apic) == 3, "so_partition.wake_apic offset");
+_Static_assert(offsetof(struct so_partition, apic_ids) == 4, "so_partition.apic_ids offset");
+_Static_assert(offsetof(struct so_partition, generation) == 12, "so_partition.generation offset");
+_Static_assert(offsetof(struct so_partition, boots) == 16, "so_partition.boots offset");
+_Static_assert(offsetof(struct so_partition, pad0) == 20, "so_partition.pad0 offset");
+_Static_assert(offsetof(struct so_partition, base) == 24, "so_partition.base offset");
+_Static_assert(offsetof(struct so_partition, size) == 32, "so_partition.size offset");
+_Static_assert(offsetof(struct so_partition, com_port) == 40, "so_partition.com_port offset");
+_Static_assert(offsetof(struct so_partition, com_irq) == 42, "so_partition.com_irq offset");
+_Static_assert(offsetof(struct so_partition, pad1) == 44, "so_partition.pad1 offset");
 
 struct so_region {
     uint32_t type;
@@ -133,6 +245,13 @@ struct so_region {
     uint64_t size;
 };
 _Static_assert(sizeof(struct so_region) == 24, "so_region size");
+_Static_assert(offsetof(struct so_region, type) == 0, "so_region.type offset");
+_Static_assert(offsetof(struct so_region, writer) == 4, "so_region.writer offset");
+_Static_assert(offsetof(struct so_region, readers) == 5, "so_region.readers offset");
+_Static_assert(offsetof(struct so_region, src) == 6, "so_region.src offset");
+_Static_assert(offsetof(struct so_region, dst) == 7, "so_region.dst offset");
+_Static_assert(offsetof(struct so_region, base) == 8, "so_region.base offset");
+_Static_assert(offsetof(struct so_region, size) == 16, "so_region.size offset");
 
 struct so_image {
     uint8_t kernel;
@@ -145,6 +264,14 @@ struct so_image {
     uint32_t pad2;
 };
 _Static_assert(sizeof(struct so_image) == 32, "so_image size");
+_Static_assert(offsetof(struct so_image, kernel) == 0, "so_image.kernel offset");
+_Static_assert(offsetof(struct so_image, pad0) == 1, "so_image.pad0 offset");
+_Static_assert(offsetof(struct so_image, pad1) == 2, "so_image.pad1 offset");
+_Static_assert(offsetof(struct so_image, generation) == 4, "so_image.generation offset");
+_Static_assert(offsetof(struct so_image, base) == 8, "so_image.base offset");
+_Static_assert(offsetof(struct so_image, size) == 16, "so_image.size offset");
+_Static_assert(offsetof(struct so_image, crc) == 24, "so_image.crc offset");
+_Static_assert(offsetof(struct so_image, pad2) == 28, "so_image.pad2 offset");
 
 struct so_device {
     uint32_t type;
@@ -154,6 +281,11 @@ struct so_device {
     uint64_t mmio;
 };
 _Static_assert(sizeof(struct so_device) == 16, "so_device size");
+_Static_assert(offsetof(struct so_device, type) == 0, "so_device.type offset");
+_Static_assert(offsetof(struct so_device, owner) == 4, "so_device.owner offset");
+_Static_assert(offsetof(struct so_device, pad0) == 5, "so_device.pad0 offset");
+_Static_assert(offsetof(struct so_device, port) == 6, "so_device.port offset");
+_Static_assert(offsetof(struct so_device, mmio) == 8, "so_device.mmio offset");
 
 struct so_ptable {
     uint64_t magic;
@@ -176,6 +308,24 @@ struct so_ptable {
     struct so_device devices[6];
 };
 _Static_assert(sizeof(struct so_ptable) == 1056, "so_ptable size");
+_Static_assert(offsetof(struct so_ptable, magic) == 0, "so_ptable.magic offset");
+_Static_assert(offsetof(struct so_ptable, spec_version) == 8, "so_ptable.spec_version offset");
+_Static_assert(offsetof(struct so_ptable, crc) == 12, "so_ptable.crc offset");
+_Static_assert(offsetof(struct so_ptable, change) == 16, "so_ptable.change offset");
+_Static_assert(offsetof(struct so_ptable, leader) == 24, "so_ptable.leader offset");
+_Static_assert(offsetof(struct so_ptable, successor) == 25, "so_ptable.successor offset");
+_Static_assert(offsetof(struct so_ptable, bsp_apic) == 26, "so_ptable.bsp_apic offset");
+_Static_assert(offsetof(struct so_ptable, npart) == 27, "so_ptable.npart offset");
+_Static_assert(offsetof(struct so_ptable, nregion) == 28, "so_ptable.nregion offset");
+_Static_assert(offsetof(struct so_ptable, nimage) == 29, "so_ptable.nimage offset");
+_Static_assert(offsetof(struct so_ptable, ndevice) == 30, "so_ptable.ndevice offset");
+_Static_assert(offsetof(struct so_ptable, pad0) == 31, "so_ptable.pad0 offset");
+_Static_assert(offsetof(struct so_ptable, lapic_base) == 32, "so_ptable.lapic_base offset");
+_Static_assert(offsetof(struct so_ptable, mem_total) == 40, "so_ptable.mem_total offset");
+_Static_assert(offsetof(struct so_ptable, parts) == 48, "so_ptable.parts offset");
+_Static_assert(offsetof(struct so_ptable, regions) == 192, "so_ptable.regions offset");
+_Static_assert(offsetof(struct so_ptable, images) == 768, "so_ptable.images offset");
+_Static_assert(offsetof(struct so_ptable, devices) == 960, "so_ptable.devices offset");
 
 struct so_status {
     uint64_t magic;
@@ -194,6 +344,20 @@ struct so_status {
     uint8_t replay_hash[32];
 };
 _Static_assert(sizeof(struct so_status) == 208, "so_status size");
+_Static_assert(offsetof(struct so_status, magic) == 0, "so_status.magic offset");
+_Static_assert(offsetof(struct so_status, kernel) == 8, "so_status.kernel offset");
+_Static_assert(offsetof(struct so_status, generation) == 12, "so_status.generation offset");
+_Static_assert(offsetof(struct so_status, beat) == 16, "so_status.beat offset");
+_Static_assert(offsetof(struct so_status, state) == 24, "so_status.state offset");
+_Static_assert(offsetof(struct so_status, hears) == 28, "so_status.hears offset");
+_Static_assert(offsetof(struct so_status, published_index) == 32, "so_status.published_index offset");
+_Static_assert(offsetof(struct so_status, published_hash) == 40, "so_status.published_hash offset");
+_Static_assert(offsetof(struct so_status, sent) == 72, "so_status.sent offset");
+_Static_assert(offsetof(struct so_status, received) == 96, "so_status.received offset");
+_Static_assert(offsetof(struct so_status, errors) == 120, "so_status.errors offset");
+_Static_assert(offsetof(struct so_status, resets) == 144, "so_status.resets offset");
+_Static_assert(offsetof(struct so_status, replay_index) == 168, "so_status.replay_index offset");
+_Static_assert(offsetof(struct so_status, replay_hash) == 176, "so_status.replay_hash offset");
 
 struct so_ring_header {
     uint64_t magic;
@@ -208,6 +372,16 @@ struct so_ring_header {
     uint64_t full_events;
 };
 _Static_assert(sizeof(struct so_ring_header) == 48, "so_ring_header size");
+_Static_assert(offsetof(struct so_ring_header, magic) == 0, "so_ring_header.magic offset");
+_Static_assert(offsetof(struct so_ring_header, src) == 8, "so_ring_header.src offset");
+_Static_assert(offsetof(struct so_ring_header, dst) == 9, "so_ring_header.dst offset");
+_Static_assert(offsetof(struct so_ring_header, pad0) == 10, "so_ring_header.pad0 offset");
+_Static_assert(offsetof(struct so_ring_header, epoch) == 12, "so_ring_header.epoch offset");
+_Static_assert(offsetof(struct so_ring_header, head) == 16, "so_ring_header.head offset");
+_Static_assert(offsetof(struct so_ring_header, next_seq) == 24, "so_ring_header.next_seq offset");
+_Static_assert(offsetof(struct so_ring_header, reset_ack) == 32, "so_ring_header.reset_ack offset");
+_Static_assert(offsetof(struct so_ring_header, waiting) == 36, "so_ring_header.waiting offset");
+_Static_assert(offsetof(struct so_ring_header, full_events) == 40, "so_ring_header.full_events offset");
 
 struct so_ring_consumer {
     uint64_t tail;
@@ -221,6 +395,15 @@ struct so_ring_consumer {
     uint64_t resets;
 };
 _Static_assert(sizeof(struct so_ring_consumer) == 56, "so_ring_consumer size");
+_Static_assert(offsetof(struct so_ring_consumer, tail) == 0, "so_ring_consumer.tail offset");
+_Static_assert(offsetof(struct so_ring_consumer, epoch) == 8, "so_ring_consumer.epoch offset");
+_Static_assert(offsetof(struct so_ring_consumer, reset_req) == 12, "so_ring_consumer.reset_req offset");
+_Static_assert(offsetof(struct so_ring_consumer, flags) == 16, "so_ring_consumer.flags offset");
+_Static_assert(offsetof(struct so_ring_consumer, space_notices) == 20, "so_ring_consumer.space_notices offset");
+_Static_assert(offsetof(struct so_ring_consumer, last_seq) == 24, "so_ring_consumer.last_seq offset");
+_Static_assert(offsetof(struct so_ring_consumer, received) == 32, "so_ring_consumer.received offset");
+_Static_assert(offsetof(struct so_ring_consumer, lost) == 40, "so_ring_consumer.lost offset");
+_Static_assert(offsetof(struct so_ring_consumer, resets) == 48, "so_ring_consumer.resets offset");
 
 struct so_letter {
     uint16_t version;
@@ -236,6 +419,17 @@ struct so_letter {
     uint32_t sender_gen;
 };
 _Static_assert(sizeof(struct so_letter) == 32, "so_letter size");
+_Static_assert(offsetof(struct so_letter, version) == 0, "so_letter.version offset");
+_Static_assert(offsetof(struct so_letter, src) == 2, "so_letter.src offset");
+_Static_assert(offsetof(struct so_letter, dst) == 3, "so_letter.dst offset");
+_Static_assert(offsetof(struct so_letter, kind) == 4, "so_letter.kind offset");
+_Static_assert(offsetof(struct so_letter, pad0) == 5, "so_letter.pad0 offset");
+_Static_assert(offsetof(struct so_letter, type) == 6, "so_letter.type offset");
+_Static_assert(offsetof(struct so_letter, payload_len) == 8, "so_letter.payload_len offset");
+_Static_assert(offsetof(struct so_letter, epoch) == 12, "so_letter.epoch offset");
+_Static_assert(offsetof(struct so_letter, seq) == 16, "so_letter.seq offset");
+_Static_assert(offsetof(struct so_letter, crc) == 24, "so_letter.crc offset");
+_Static_assert(offsetof(struct so_letter, sender_gen) == 28, "so_letter.sender_gen offset");
 
 struct so_heartbeat {
     uint64_t beat;
@@ -243,6 +437,9 @@ struct so_heartbeat {
     uint32_t generation;
 };
 _Static_assert(sizeof(struct so_heartbeat) == 16, "so_heartbeat size");
+_Static_assert(offsetof(struct so_heartbeat, beat) == 0, "so_heartbeat.beat offset");
+_Static_assert(offsetof(struct so_heartbeat, hears) == 8, "so_heartbeat.hears offset");
+_Static_assert(offsetof(struct so_heartbeat, generation) == 12, "so_heartbeat.generation offset");
 
 struct so_corrupt_report {
     uint8_t ring_src;
@@ -253,6 +450,12 @@ struct so_corrupt_report {
     uint64_t seq;
 };
 _Static_assert(sizeof(struct so_corrupt_report) == 16, "so_corrupt_report size");
+_Static_assert(offsetof(struct so_corrupt_report, ring_src) == 0, "so_corrupt_report.ring_src offset");
+_Static_assert(offsetof(struct so_corrupt_report, ring_dst) == 1, "so_corrupt_report.ring_dst offset");
+_Static_assert(offsetof(struct so_corrupt_report, reason) == 2, "so_corrupt_report.reason offset");
+_Static_assert(offsetof(struct so_corrupt_report, pad0) == 3, "so_corrupt_report.pad0 offset");
+_Static_assert(offsetof(struct so_corrupt_report, epoch) == 4, "so_corrupt_report.epoch offset");
+_Static_assert(offsetof(struct so_corrupt_report, seq) == 8, "so_corrupt_report.seq offset");
 
 struct so_bootinfo {
     uint64_t magic;
@@ -268,6 +471,17 @@ struct so_bootinfo {
     uint32_t apic_ids[8];
 };
 _Static_assert(sizeof(struct so_bootinfo) == 88, "so_bootinfo size");
+_Static_assert(offsetof(struct so_bootinfo, magic) == 0, "so_bootinfo.magic offset");
+_Static_assert(offsetof(struct so_bootinfo, kernel) == 8, "so_bootinfo.kernel offset");
+_Static_assert(offsetof(struct so_bootinfo, generation) == 12, "so_bootinfo.generation offset");
+_Static_assert(offsetof(struct so_bootinfo, reason) == 16, "so_bootinfo.reason offset");
+_Static_assert(offsetof(struct so_bootinfo, starter) == 20, "so_bootinfo.starter offset");
+_Static_assert(offsetof(struct so_bootinfo, ptable) == 24, "so_bootinfo.ptable offset");
+_Static_assert(offsetof(struct so_bootinfo, part_base) == 32, "so_bootinfo.part_base offset");
+_Static_assert(offsetof(struct so_bootinfo, part_size) == 40, "so_bootinfo.part_size offset");
+_Static_assert(offsetof(struct so_bootinfo, ncpus) == 48, "so_bootinfo.ncpus offset");
+_Static_assert(offsetof(struct so_bootinfo, pad0) == 52, "so_bootinfo.pad0 offset");
+_Static_assert(offsetof(struct so_bootinfo, apic_ids) == 56, "so_bootinfo.apic_ids offset");
 
 struct so_handoff_req {
     uint32_t kernel;
@@ -290,5 +504,23 @@ struct so_handoff_req {
     uint64_t ptable;
 };
 _Static_assert(sizeof(struct so_handoff_req) == 136, "so_handoff_req size");
+_Static_assert(offsetof(struct so_handoff_req, kernel) == 0, "so_handoff_req.kernel offset");
+_Static_assert(offsetof(struct so_handoff_req, flags) == 4, "so_handoff_req.flags offset");
+_Static_assert(offsetof(struct so_handoff_req, part_base) == 8, "so_handoff_req.part_base offset");
+_Static_assert(offsetof(struct so_handoff_req, part_size) == 16, "so_handoff_req.part_size offset");
+_Static_assert(offsetof(struct so_handoff_req, image_addr) == 24, "so_handoff_req.image_addr offset");
+_Static_assert(offsetof(struct so_handoff_req, image_size) == 32, "so_handoff_req.image_size offset");
+_Static_assert(offsetof(struct so_handoff_req, entry) == 40, "so_handoff_req.entry offset");
+_Static_assert(offsetof(struct so_handoff_req, tramp_page) == 48, "so_handoff_req.tramp_page offset");
+_Static_assert(offsetof(struct so_handoff_req, park_page) == 56, "so_handoff_req.park_page offset");
+_Static_assert(offsetof(struct so_handoff_req, scratch) == 64, "so_handoff_req.scratch offset");
+_Static_assert(offsetof(struct so_handoff_req, pmtimer_port) == 72, "so_handoff_req.pmtimer_port offset");
+_Static_assert(offsetof(struct so_handoff_req, bsp_apic) == 76, "so_handoff_req.bsp_apic offset");
+_Static_assert(offsetof(struct so_handoff_req, ncpus) == 80, "so_handoff_req.ncpus offset");
+_Static_assert(offsetof(struct so_handoff_req, generation) == 84, "so_handoff_req.generation offset");
+_Static_assert(offsetof(struct so_handoff_req, reason) == 88, "so_handoff_req.reason offset");
+_Static_assert(offsetof(struct so_handoff_req, starter) == 92, "so_handoff_req.starter offset");
+_Static_assert(offsetof(struct so_handoff_req, apic_ids) == 96, "so_handoff_req.apic_ids offset");
+_Static_assert(offsetof(struct so_handoff_req, ptable) == 128, "so_handoff_req.ptable offset");
 
 #endif

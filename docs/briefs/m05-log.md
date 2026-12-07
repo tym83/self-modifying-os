@@ -276,3 +276,14 @@ PASS snapshot wasm3 -> iwasm: 65536 bytes, step 4
 34 modules passed; 0 failed
 Scope: CLI contract host; ABI uses an in-module host fixture. See README.
 ```
+
+## Event contract revision
+
+The lead clarified acceptance 3: shared mappings follow partition-table writers.
+The earlier acceptance question is resolved. Read the committed m05-events.md
+and added the version 1 byte layout to spec.md, with explicit 4-byte wire
+alignment and generated C/Lisp layouts. C now asserts every field offset.
+Updated the ABI conformance module to asynchronous request signatures and real
+separate answer events in its CLI host fixture, including duplicate rejection,
+continue codes 1 then 0, and sent code 1. Both host suites: 34 modules passed,
+0 failed. `nice make -j4 check` passed on the stand; no handoff bytes changed.
