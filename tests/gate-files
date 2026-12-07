@@ -1,0 +1,17 @@
+# Paths and shell-style globs, relative to the repository root.
+# A pull request touching any of these needs the owner's gate-approved label for its current head.
+# The list is read from the base commit, so a pull request cannot loosen its own gate.
+.github/
+tests/gate-files
+tests/
+tools/check_inv2.py
+tools/check-inv2.sh
+tools/repro-check.sh
+shared/handoff/
+shared/wasm/
+shared/spec.md
+shared/gen/
+tools/gen-shared.py
+tools/check-shared.sh
+Makefile
+CLAUDE.md

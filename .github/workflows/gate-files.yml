@@ -1,0 +1,51 @@
+# Gate file: changing it needs the owner's gate-approved label.
+name: gate-files
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, edited]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: gate-files-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  gate-files:
+    runs-on: ubuntu-24.04
+    steps:
+      # No checkout, no PR code, and no PR-controlled shell interpolation.
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const number = context.payload.pull_request.number;
+            if (context.payload.action === 'synchronize') {
+              try {
+                await github.rest.issues.removeLabel({owner, repo, issue_number: number, name: 'gate-approved'});
+              } catch (e) { if (e.status !== 404) throw e; }
+            }
+            const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: number});
+            if (pr.head.sha !== context.payload.pull_request.head.sha) {
+              core.setFailed('Stale event: approval must cover the current head');
+              return;
+            }
+            const {data: list} = await github.rest.repos.getContent({owner, repo,
+              path: 'tests/gate-files', ref: pr.base.sha});
+            if (list.type !== 'file' || list.encoding !== 'base64') throw new Error('Missing base gate policy');
+            const patterns = Buffer.from(list.content, 'base64').toString('utf8').split('\n')
+              .map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+            function matches(path, pattern) {
+              if (pattern.endsWith('/')) return path.startsWith(pattern);
+              const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+              return new RegExp('^' + escaped + '$').test(path);
+            }
+            const files = await github.paginate(github.rest.pulls.listFiles, {owner, repo, pull_number: number, per_page: 100});
+            // GitHub's files API caps its response at 3000; fail closed if incomplete.
+            if (files.length !== pr.changed_files) throw new Error('Incomplete changed-files response');
+            const gated = files.filter(f => [f.filename, f.previous_filename].filter(Boolean)
+              .some(path => patterns.some(pattern => matches(path, pattern))));
+            const labels = await github.paginate(github.rest.issues.listLabelsOnIssue,
+              {owner, repo, issue_number: number, per_page: 100});
+            const approved = context.payload.action !== 'synchronize' && labels.some(l => l.name === 'gate-approved');
+            core.info('Gate changes: ' + gated.map(f => f.filename).join(', '));
+            if (gated.length && !approved) core.setFailed('Owner must set gate-approved for this head after reviewing gate changes');
