@@ -9,6 +9,7 @@
 set -euo pipefail
 [[ $(uname -s) == Linux ]] || { echo 'Run on the Linux stand.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
+mkdir -p build
 bash tests/m05.sh 2>&1 | tee build/m1a-m05.log || true
 tools/repro-check.sh 2>&1 | tee build/m1a-repro.log || true
 tools/repro-check.sh --plant 2>&1 | tee build/m1a-repro-plant.log || true
