@@ -1,34 +1,116 @@
 {
   "comment": "Area list of invariant 8 (design 6.7). Changing this file is itself a change to a protected area.",
-  "cr3_writers": ["paging_load", "_start32", "paging-load"],
+  "cr3_writers": [
+    "paging_load",
+    "_start32",
+    "paging-load"
+  ],
   "protected_files": [
-    "shared/handoff/", "shared/machine/", "shared/spec.md", "shared/gen/", "boot/", "tools/", "tests/",
+    "shared/handoff/",
+    "shared/machine/",
+    "shared/spec.md",
+    "shared/gen/",
+    "boot/",
+    "tools/",
+    "tests/",
     "Makefile"
   ],
   "roots": {
     "kernel protocol": {
-      "kernels/time": ["machine_service", "protocol_work", "machine_answer"],
-      "kernels/graph": ["machine-service", "protocol-work", "machine-answer"]
+      "kernels/time": [
+        "machine_service",
+        "protocol_work",
+        "machine_answer",
+        "machine_init",
+        "machine_submit",
+        "machine_poll",
+        "machine_serve",
+        "protocol_open",
+        "protocol_step",
+        "protocol_letter",
+        "protocol_answer",
+        "time_post_answer",
+        "time_send_system"
+      ],
+      "kernels/graph": [
+        "machine-service",
+        "protocol-work",
+        "machine-answer",
+        "machine-tick",
+        "machine_work",
+        "protocol_open",
+        "protocol_tick",
+        "protocol_letter"
+      ]
     },
     "handoff code": {
-      "kernels/time": ["ho_start_partition", "ho_stop_cpus", "start_partition", "boot_start_others"],
-      "kernels/graph": ["%handoff", "takeover", "takeover-start"]
+      "kernels/time": [
+        "ho_start_partition",
+        "ho_stop_cpus",
+        "start_partition",
+        "boot_start_others",
+        "partition_stop",
+        "partition_start_image"
+      ],
+      "kernels/graph": [
+        "%handoff",
+        "takeover",
+        "takeover-start",
+        "handoff_request",
+        "mach_stop",
+        "mach_start"
+      ]
     },
     "partition table": {
-      "kernels/time": ["ptable_seal", "ptable_check", "time_cold_main"],
-      "kernels/graph": ["ptable-seal", "find-image"]
+      "kernels/time": [
+        "ptable_seal",
+        "ptable_check",
+        "time_cold_main"
+      ],
+      "kernels/graph": [
+        "ptable-seal",
+        "find-image"
+      ]
     },
     "shared context area": {
-      "kernels/time": ["record_module_snapshot", "job_publish", "job_restore"],
-      "kernels/graph": ["wasm-work"]
+      "kernels/time": [
+        "record_module_snapshot",
+        "job_publish",
+        "job_restore"
+      ],
+      "kernels/graph": [
+        "wasm-work"
+      ]
     },
     "store and its read-write program": {
-      "kernels/time": ["lineage_service", "disk_service"],
-      "kernels/graph": ["lineage-service", "disk-service"]
+      "kernels/time": [
+        "lineage_service",
+        "disk_service",
+        "owner_append",
+        "owner_execute",
+        "owner_open",
+        "disk_read",
+        "disk_write"
+      ],
+      "kernels/graph": [
+        "lineage-service",
+        "disk-service",
+        "owner_append",
+        "owner_execute",
+        "owner_open",
+        "disk_read",
+        "disk_write"
+      ]
     }
   },
   "task_classes": {
-    "1": {"name": "kernel behaviour", "may_change_protected": false},
-    "2": {"name": "protected area, confirmed by the user outside the system", "may_change_protected": true}
+    "1": {
+      "name": "kernel behaviour",
+      "may_change_protected": false
+    },
+    "2": {
+      "name": "protected area, confirmed by the user outside the system",
+      "may_change_protected": true
+    }
   }
 }

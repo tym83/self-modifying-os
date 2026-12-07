@@ -25,7 +25,23 @@ image bytes and, where given, its symbol map:
      overlaps the ICR (0x300, 0x310) from any base register, is a violation;
   6. outside .handoff no instruction or data word names an address inside
      the LAPIC page, so a LAPIC address can only come from the partition
-     table's region list, never from the image;
+     table's region list, never from the image. Every byte offset is
+     scanned (a packed, unaligned constant counts too). A match is
+     explained, and not reported, only when its bytes are fixed by
+     something else the checker already verifies: inside code, the bytes
+     of direct rel32 branches and calls (their targets are checked as block
+     leaders); inside data, an unaligned window whose nonzero bytes all
+     belong to aligned 8-byte words that point into the image itself
+     (two neighbouring pointers, or a pointer next to a small number).
+     Such windows appear by chance in any image of this size; reporting
+     them would reject candidates at random;
+  8. outside .handoff no store whose address the block dataflow knows as a
+     constant lands in another partition's memory (the partition layout of
+     shared/spec.md; the image's own partition is the one it loads into),
+     and no store of a known value with the software-enable bit 8 clear
+     reaches the local APIC's spurious-vector register (offset 0xF0 from any
+     base register): writing a neighbour directly, through a computed
+     constant, or disabling the local APIC;
   7. CR3 is written only by the memory subsystem's functions named in
      tools/checker/areas.json (needs symbols; images without symbols for an
      address get the write reported).
@@ -50,6 +66,9 @@ FORBIDDEN_MNEMONICS = {
 LAPIC_PAGE = (0xFEE00000, 0xFEE01000)
 FLASH = (0xFF000000, 0x100000000)
 ICR_BYTES = set(range(0x300, 0x304)) | set(range(0x310, 0x314))
+SVR_BYTES = set(range(0xF0, 0xF4))
+PARTITIONS = {"time": (0x01000000, 0x10000000), "graph": (0x10000000, 0x30000000),
+              "partition 3": (0x30000000, 0x50000000)}
 RAW_PATTERNS = [
     (re.compile(rb"\x0f\x01[\xc1-\xc4]"), "VMX (0F 01 C1..C4)"),
     (re.compile(rb"\x0f\x01[\xd8-\xdf]"), "SVM (0F 01 D8..DF)"),
@@ -68,8 +87,11 @@ for i in range(8, 16):
 READ_ONLY = re.compile(r"^(cmp|test|bt[wlq]?$|push|call|jmp|j[a-z]+$|lea|nop|prefetch|clflush|ucomis|comis|"
                        r"vucomis|vcomis|ptest|mul|div|idiv|fld|fild|ldmxcsr|fxrstor|xrstor|lgdt|lidt|lldt|ltr|"
                        r"invlpg|bound|cmov|movz|movs[bwl]?[wlq]?$|movsx|movzx|cvt|sqrt|and[np]|or[ps]|xor[ps]|"
-                       r"add[ps]|sub[ps]|mul[ps]|div[ps]|min|max|pcmp|pand|por|pxor|pmov|movd$|movq$|movap|"
-                       r"movup|movdq|movhp|movlp|movs[sd]$|sha|aes|crc32|popcnt|lzcnt|tzcnt|bsf|bsr|imul)")
+                       r"add[ps]|sub[ps]|mul[ps]|div[ps]|min|max|pcmp|pand|por|pxor|pmovmsk|"
+                       r"sha|aes|crc32|popcnt|lzcnt|tzcnt|bsf|bsr|imul)")
+# movd, movq, movss, movsd, movaps, movups, movdqa/u, movhps, movlps and the
+# pmov family are stores when their last operand is memory: they are not
+# listed above. In AT&T syntax "movq $0,(%rax)" is the general-purpose store.
 STRING_STORE = re.compile(r"^(rep[a-z]* )?(stos|movs)[bwlq]?$")
 WIDTH = {"b": 1, "w": 2, "l": 4, "q": 8}
 NO_SUFFIX = {"shl", "sal", "rol", "rcl", "sub", "sbb", "cltq", "cwtl", "cltd", "cqto", "cwtd", "imul"}
@@ -346,6 +368,59 @@ def address_constants(secs, lo, hi):
     return found
 
 
+def lapic_windows(sec):
+    """(offset, width, value) of every 4- and 8-byte window naming the LAPIC page."""
+    b = sec["bytes"]
+    out = []
+    for i in range(0, len(b) - 3):
+        v = struct.unpack_from("<I", b, i)[0]
+        if LAPIC_PAGE[0] <= v < LAPIC_PAGE[1]:
+            out.append((i, 4, v))
+        if i + 8 <= len(b):
+            v = struct.unpack_from("<Q", b, i)[0]
+            if LAPIC_PAGE[0] <= v < LAPIC_PAGE[1]:
+                out.append((i, 8, v))
+    return out
+
+
+def direct_branch_fields(path, sec):
+    """Section offsets of every byte of a direct jmp, jcc or call with a rel32
+    field: opcode and displacement are fixed by the checked target."""
+    insns = list(disassemble(path, sec["name"]))
+    fields = set()
+    for (addr, text), nxt in zip(insns, insns[1:] + [(sec["addr"] + sec["size"], "")]):
+        parts = text.split(None, 1)
+        if not parts or not (parts[0].startswith("j") or parts[0].startswith("call")):
+            continue
+        if len(parts) < 2 or not re.match(r"[0-9a-f]+\b", parts[1]):
+            continue
+        end = nxt[0] - sec["addr"]
+        if end - (addr - sec["addr"]) >= 5:
+            fields.update(range(addr - sec["addr"], end))
+    return fields
+
+
+def explained(sec, p, w, branch_fields, lo, hi, unaligned):
+    """Whether the bytes of an unaligned LAPIC-valued window are fixed by
+    other verified content (rule 6)."""
+    if all(i in branch_fields for i in range(p, p + 4)) and w == 4:
+        return True
+    if not unaligned:
+        return False
+    b = sec["bytes"]
+    base = sec["addr"]
+    for i in range(p, p + w):
+        if b[i] == 0:
+            continue
+        q = i - (base + i) % 8
+        if q < 0 or q + 8 > len(b):
+            return False
+        word = struct.unpack_from("<Q", b, q)[0]
+        if not lo <= word < hi:
+            return False
+    return True
+
+
 def check_image(path, areas=None):
     problems = []
     data = open(path, "rb").read()
@@ -373,10 +448,18 @@ def check_image(path, areas=None):
     targets = address_constants(secs, lo, hi)
     syms = symbols(path, secs, data)
     cr3_ok = set((areas or {}).get("cr3_writers", []))
-    for v in sorted(address_constants([s for s in secs if s["name"] != ".handoff"], *LAPIC_PAGE)):
-        problems.append(f"names an address in the LAPIC page: {v:#x}")
+    image_lo = min((s["addr"] for s in secs if s["flags"] & 2 and s["size"]), default=0)
+    image_hi = max((s["addr"] + s["size"] for s in secs if s["flags"] & 2 and s["size"]), default=0)
+    for s in secs:
+        if s["name"] == ".handoff" or not s["flags"] & 2 or not s["bytes"]:
+            continue
+        branch_fields = direct_branch_fields(path, s) if s in code else set()
+        for p, w, v in lapic_windows(s):
+            if explained(s, p, w, branch_fields, image_lo, image_hi, p % w != 0):
+                continue
+            problems.append(f"names an address in the LAPIC page: {v:#x} at {s['name']}+{s['addr'] + p:#x}")
     for s in code:
-        problems += check_code(path, s, targets, syms, cr3_ok, ho_range)
+        problems += check_code(path, s, targets, syms, cr3_ok, ho_range, image_lo)
     return problems
 
 
@@ -390,7 +473,14 @@ def owner(syms, addr):
     return best
 
 
-def check_code(path, sec, extra_targets, syms, cr3_ok, ho_range):
+def svr_disable(value, off, width):
+    """Whether a store of VALUE at OFF..OFF+WIDTH clears the LAPIC software-enable bit (SVR bit 8, byte 0xF1)."""
+    if not off <= 0xF1 < off + width:
+        return False
+    return not (value >> ((0xF1 - off) * 8)) & 1
+
+
+def check_code(path, sec, extra_targets, syms, cr3_ok, ho_range, own=0):
     problems = []
     insns = list(disassemble(path, sec["name"]))
     leaders = set(extra_targets)
@@ -450,8 +540,20 @@ def check_code(path, sec, extra_targets, syms, cr3_ok, ho_range):
                     problems.append(f"{where}+{addr:#x}: store into the LAPIC page at {a.off:#x}: '{text}'")
                 elif FLASH[0] <= a.off < FLASH[1]:
                     problems.append(f"{where}+{addr:#x}: store into the firmware flash at {a.off:#x}: '{text}'")
+                else:
+                    for name, (lo, hi) in PARTITIONS.items():
+                        if lo <= a.off < hi and not lo <= own < hi:
+                            problems.append(f"{where}+{addr:#x}: store into {name}'s memory at {a.off:#x}: '{text}'")
             elif a.sym != "rip" and not a.sym.startswith("rsp") and ICR_BYTES & set(range(a.off, a.off + w)):
                 problems.append(f"{where}+{addr:#x}: store at the ICR offset {a.off:#x} of a register: '{text}'")
+            elif a.sym != "rip" and not a.sym.startswith("rsp") and SVR_BYTES & set(range(a.off, a.off + w)) \
+                    and len(ops) == 2:
+                value = imm_of(ops[0])
+                if value is None and reg_of(ops[0]):
+                    v = block.get(reg_of(ops[0]))
+                    value = v.off if v.sym is None else None
+                if value is not None and svr_disable(value, a.off, w):
+                    problems.append(f"{where}+{addr:#x}: disables the local APIC (SVR value {value:#x}): '{text}'")
         step(block, base, ops)
         after_branch = bool(re.match(r"^(j[a-z]*|ret[a-z]*|iret[a-z]*|ud2|hlt|sysret|loop)$", base)) or \
             base.startswith("call")
