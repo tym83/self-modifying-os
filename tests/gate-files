@@ -15,3 +15,5 @@ tools/gen-shared.py
 tools/check-shared.sh
 Makefile
 CLAUDE.md
+tools/checker/
+tools/build-service.py
