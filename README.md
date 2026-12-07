@@ -31,8 +31,9 @@ The milestone 0.5 host conformance tools are built on the same Linux stand with
 `28ecb9af6d2040e474a70f7cb7f43666740141fb` (0.9.2), WAMR classic interpreter
 release `WAMR-2.2.0` (commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`), and
 WABT `1.0.36`. See [shared/wasm/README.md](shared/wasm/README.md) for executable
-paths, configuration and the limits of the host tests. These tools do not yet
-embed either engine in the kernel images.
+paths, configuration and the limits of the host tests. Kernel images now embed
+wasm3 and WAMR with freestanding support and run a bulk-memory boot probe. The
+full milestone 0.5 conformance and migration acceptance is still in progress.
 
 ## License
 

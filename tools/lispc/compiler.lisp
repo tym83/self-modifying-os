@@ -397,6 +397,21 @@
          (ins :mov :rsp :rbx)
          (ins :movsxd :rax :rax)
          (retag :rax)))
+      ((is "%NATIVE")
+       ;; Private native stack, function pointer, and three SysV arguments.
+       (unless (= (length args) 5) (cerror* "%NATIVE takes five arguments"))
+       (comp-args-pushed args env)
+       (ins :mov :rdi '(:mem :r15 -24)) (untag :rdi)
+       (ins :mov :rsi '(:mem :r15 -16)) (untag :rsi)
+       (ins :mov :rdx '(:mem :r15 -8)) (untag :rdx)
+       (ins :mov :rax '(:mem :r15 -32)) (untag :rax)
+       (ins :mov :rcx '(:mem :r15 -40)) (untag :rcx)
+       (ins :sub :r15 40)
+       (ins :mov :rbx :rsp)
+       (ins :mov :rsp :rcx) (ins :and :rsp -16)
+       (ins :call-reg :rax)
+       (ins :mov :rsp :rbx)
+       (retag :rax))
       (t (cerror* "unknown primitive ~A" name)))))
 
 ;;; ---- top level ----

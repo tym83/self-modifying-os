@@ -42,6 +42,11 @@ int cpu_slot(void)
 
 void arch_cpu_init(void)
 {
+    /* Enable SSE2 and x87 with nearest-even rounding and gradual underflow. */
+    __asm__ volatile("mov %%cr0, %%rax; and $-13, %%rax; or $2, %%rax; mov %%rax, %%cr0;"
+                     "mov %%cr4, %%rax; or $0x600, %%rax; mov %%rax, %%cr4; fninit" ::: "rax", "memory");
+    u32 mxcsr = 0x1f80;
+    __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
     struct dtr g = {sizeof gdt - 1, (u64)gdt};
     __asm__ volatile("lgdt %0\n"
                      "pushq $0x08\n"

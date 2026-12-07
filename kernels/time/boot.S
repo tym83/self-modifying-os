@@ -184,6 +184,25 @@ cold_stack:
 cold_stack_top:
 
 /* ---- the handoff blob, byte for byte as accepted ---- */
+    .section .text
+    .globl on_stack
+on_stack:
+    pushq %rbp
+    movq %rsp, %rbp
+    movq %rdi, %rsp
+    andq $-16, %rsp
+    movq %rdx, %rdi
+    call *%rsi
+    movq %rbp, %rsp
+    popq %rbp
+    ret
+
+    .section .rodata
+    .globl wasm_probe, wasm_probe_end
+wasm_probe:
+    .incbin "build/wasm-probe.wasm"
+wasm_probe_end:
+
     .section .handoff, "ax"
     .balign 4096
     .globl handoff_blob

@@ -449,6 +449,7 @@ void executor_main(const struct so_bootinfo *bi, int cold)
     (void)bi;
     pages_init();
     pages_check();
+    wasm_check();
     for (unsigned k = 1; k < 3; k++) {
         ring_open(&out_ring[k], SO_KERNEL_TIME, (u8)k);
         ring_open(&in_ring[k], (u8)k, SO_KERNEL_TIME);

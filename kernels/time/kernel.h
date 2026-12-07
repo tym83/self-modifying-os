@@ -60,6 +60,7 @@ void pages_init(void);
 void *page_alloc(u32 count);
 int page_free(void *p);
 void pages_check(void);
+void wasm_check(void);
 
 extern const u8 handoff_blob[];
 void ho_lapic_enable(void);

@@ -316,3 +316,39 @@ The cold AP now waits for recorder release, matching the restart path.
 Replay with AP work included matched
 `e59694eaeee91e3ce6d7fd16e268c3fe552fdae2d9f236ebded9122c36223959`.
 Evidence: build/work-build.log and build/work-m0.log on the stand.
+
+## Freestanding engine embedding
+
+Linked wasm3 into time with our allocation, string, formatting and floating-point
+support; no libc library is linked. Its allocations use the time page allocator.
+Linked WAMR classic into graph through the Lisp SysV bridge. WAMR uses
+WASM_MEM_ALLOC_WITH_USAGE and Lisp page callbacks for both runtime and linear
+memory, software bounds checks, no GS-base writes, and no hosted platform.
+The graph compiler's original text addresses and handoff bytes are retained;
+a separate linker places WAMR C text/data after the Lisp image. Both engines
+have a 256-KiB Wasm stack and separate 2-MiB native stacks. SSE2/x87 use nearest
+even with gradual underflow.
+
+Problems found and fixed on the stand:
+- wasm3's native stack guard used host TLS through FS. The first boot faulted
+  at m3_NativeStackLimit, FS:-8. Disabled host TLS through the engine's supported
+  M3_THREAD_LOCAL/M3_HAS_THREAD_LOCAL configuration; invocation is serialized.
+- A C-to-Lisp callback corrupted the module buffer: C had reused R14/R15 for
+  local variables while Lisp expected its CPU block/value stack there. Reserve
+  both registers across native C frames; bridges preserve the other SysV
+  callee-saved registers. WAMR's native invocation assembly does not use them.
+- WAMR's default linear-memory allocator required mmap. Select its documented
+  usage-aware allocation callbacks, backed by Lisp pages, rather than adding
+  fake mmap/protection functions.
+
+Observed on both serial ports in QEMU:
+```
+WASM kernel=time engine=wasm3 export=test result=44434241
+WASM kernel=graph engine=WAMR export=test result=44434241
+```
+These are executions of the actual bulk-init-drop.wat binary embedded in the
+boot images, not conformance completion claims. `nice make -j4 check` passed,
+including inv2 on all images with the engine code present. `nice tests/m0.sh`
+passed 10/10, with replay hash
+30620ec09e8d6d595574be81fa12991ea8fa92c19180e1032e22d8c28c3c0a06.
+Evidence: build/embedded-m0.log, build/probe-build.log and serial probe logs.

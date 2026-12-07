@@ -648,6 +648,7 @@
   (paging-load)
   (pages-init)
   (pages-check)
+  (wasm-init)
   (%handoff +handoff-fn-lapic-enable+ 0 0 0)
   (dotimes (i (truncate +sizeof-so-ptable+ 8))
     (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))

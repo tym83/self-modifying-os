@@ -43,23 +43,37 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 # ---- time (C)
 TIME_C := $(wildcard kernels/time/*.c)
 TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
+$(B)/time/wasm.o: TIME_CFLAGS += -Ideps/wasm3/source
+$(B)/time/wasm_lib.o: TIME_CFLAGS := $(filter-out -mgeneral-regs-only,$(TIME_CFLAGS))
+$(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh
+	nice sh tools/build-wasm-freestanding.sh
+$(B)/wasm-probe.wasm: shared/wasm/modules/bulk-init-drop.wat
+	deps/wabt-1.0.36/bin/wat2wasm $< -o $@
 $(B)/time/%.o: kernels/time/%.c kernels/time/kernel.h $(SPEC_H)
 	mkdir -p $(B)/time
 	gcc $(TIME_CFLAGS) -c $< -o $@
-$(B)/time/boot_s.o: kernels/time/boot.S $(B)/handoff.bin
+$(B)/time/boot_s.o: kernels/time/boot.S $(B)/handoff.bin $(B)/wasm-probe.wasm
 	mkdir -p $(B)/time
 	gcc $(TIME_CFLAGS) -DHANDOFF_BIN='"$(B)/handoff.bin"' -c $< -o $@
-$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld
-	ld $(LDFLAGS) -T kernels/time/linker.ld -o $@ $(TIME_OBJ)
+$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a
+	ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) $(B)/time-wasm3/libm3.a
 
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers
 LISPC := $(wildcard tools/lispc/*.lisp)
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
-	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp
-$(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin
+	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp kernels/graph/wasm.lisp
+$(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*)
+	nice cmake -S kernels/graph/wamr -B $(B)/graph-wamr
+	nice cmake --build $(B)/graph-wamr -j4
+$(B)/graph-handoff.o: $(B)/handoff.bin
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.handoff,alloc,load,readonly,code,contents $< $@
+$(B)/graph-probe.o: kernels/graph/wamr/probe.S $(B)/wasm-probe.wasm
+	gcc -c $< -o $@
+$(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
-	nice sbcl --script tools/lispc/main.lisp $@ 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)
+	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)
+	python3 tools/link-graph.py $@
 
 # ---- boot ISO (BIOS, Limine)
 $(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.conf
