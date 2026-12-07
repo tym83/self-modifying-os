@@ -18,6 +18,9 @@ struct amae_host {
     /* 0: no lineage disk, a polled request is answered -38; 1: the journal
        carries the machinery's answers (spec sections 6 and 10) */
     int service;
+    /* the peers this kernel hears now, set by the scheduler before each
+       poll; the debt's presence_mask holds what the module was told */
+    uint32_t hears;
 };
 
 enum { REQUEST_QUEUED = 0, REQUEST_DISPATCHED = 1, REQUEST_ANSWERED = 2 };
@@ -85,60 +88,96 @@ static int amae_deliver(struct amae_host *h, const void *event, uint32_t length,
     return 0;
 }
 
-/* One event per work item. The scheduler supplies time; imports cannot read it. */
-static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
+/* One event per call, in the normative order of spec section 6: answer,
+   letter, space, presence, due timer, continue; within one kind the oldest
+   first (timers: the earliest deadline). Due timers come after the other
+   kinds, so a module that keeps re-arming a short timer cannot starve its
+   letters. The scheduler supplies time; imports cannot read it. */
+static int amae_poll(struct amae_host *host, uint64_t now, uint32_t *code)
 {
-    struct amae_debt *s = &h->debt;
-    uint8_t event[4140];
-    memset(event, 0, sizeof event);
-    struct so_event *header = (void *)event;
-    header->time_ns = s->now = now;
-    uint32_t length;
-    unsigned timer = 0, answered = s->request_count;
-    for (unsigned i = 0; i < s->request_count; i++)
-        if (!h->service || s->requests[i].state == REQUEST_ANSWERED) { answered = i; break; }
-    if (answered < s->request_count) {
+    struct amae_debt *debt = &host->debt;
+    uint8_t bytes[4140];
+    memset(bytes, 0, sizeof bytes);
+    struct so_event *header = (void *)bytes;
+    header->time_ns = now;
+    debt->now = now;
+    unsigned length = 0;
+    unsigned answered = debt->request_count;
+    for (unsigned n = 0; n < debt->request_count; n++)
+        if (!host->service || debt->requests[n].state == REQUEST_ANSWERED) { answered = n; break; }
+    unsigned due = debt->timer_count;
+    for (unsigned n = 0; n < debt->timer_count; n++)
+        if (debt->timers[n] <= now && (due == debt->timer_count || debt->timers[n] < debt->timers[due])) due = n;
+    uint32_t changed = (debt->presence_mask ^ host->hears) & 7;
+    unsigned peer = 0;
+    while (changed && !(changed & (1u << peer))) peer++;
+    if (answered < debt->request_count) {
+        struct amae_request *request = debt->requests + answered;
         header->kind = SO_EVENT_ANSWER;
-        struct amae_request *r = &s->requests[answered];
-        int32_t unavailable = -38;
-        struct so_event_answer answer = {r->id, h->service ? r->length : 4};
-        memcpy(event + 16, &answer, sizeof answer);
-        memcpy(event + 24, h->service ? (const void *)r->bytes : &unavailable, answer.length);
-        length = (24 + answer.length + 3) & ~3u;
+        struct so_event_answer *answer = (void *)(bytes + sizeof *header);
+        answer->request = request->id;
+        if (host->service) {
+            answer->length = request->length;
+            memcpy(bytes + sizeof *header + sizeof *answer, request->bytes, request->length);
+        } else {
+            int32_t unavailable = -38;
+            answer->length = sizeof unavailable;
+            memcpy(bytes + sizeof *header + sizeof *answer, &unavailable, sizeof unavailable);
+        }
+        length = (sizeof *header + sizeof *answer + answer->length + 3) & ~3u;
+    } else if (debt->in_count) {
+        header->kind = SO_EVENT_LETTER;
+        struct amae_letter *pending = debt->incoming;
+        struct so_event_letter *letter = (void *)(bytes + sizeof *header);
+        letter->sender = pending->peer;
+        letter->kind = pending->kind;
+        letter->length = pending->length;
+        length = sizeof *header + sizeof *letter;
+        memcpy(bytes + length, pending->bytes, pending->length);
+        length = (length + pending->length + 3) & ~3u;
+    } else if (debt->blocked && debt->out_count < AMAE_QUEUE) {
+        header->kind = SO_EVENT_SPACE;
+        struct so_event_space *space = (void *)(bytes + sizeof *header);
+        space->instance = debt->blocked_peer;
+        length = sizeof *header + sizeof *space;
+        /* cleared before the step: a send refused again inside this very
+           step blocks anew and earns the next space event */
+        debt->blocked = 0;
+    } else if (changed) {
+        header->kind = SO_EVENT_PRESENCE;
+        struct so_event_presence *presence = (void *)(bytes + sizeof *header);
+        presence->instance = peer;
+        presence->state = (host->hears >> peer) & 1;
+        length = sizeof *header + sizeof *presence;
+    } else if (due < debt->timer_count) {
+        header->kind = SO_EVENT_TIMER;
+        struct so_event_timer *timer = (void *)(bytes + sizeof *header);
+        timer->deadline_ns = debt->timers[due];
+        length = sizeof *header + sizeof *timer;
     } else {
-        while (timer < s->timer_count && s->timers[timer] > now) timer++;
-        if (timer < s->timer_count) {
-            header->kind = SO_EVENT_TIMER;
-            memcpy(event + 16, &s->timers[timer], 8);
-            length = 24;
-        } else if (s->in_count) {
-            header->kind = SO_EVENT_LETTER;
-            struct amae_letter *letter = &s->incoming[0];
-            struct so_event_letter body = {letter->peer, letter->kind, letter->length};
-            memcpy(event + 16, &body, sizeof body);
-            memcpy(event + 28, letter->bytes, letter->length);
-            length = (28 + letter->length + 3) & ~3u;
-        } else if (s->blocked && s->out_count < AMAE_QUEUE) {
-            header->kind = SO_EVENT_SPACE;
-            memcpy(event + 16, &s->blocked_peer, 4);
-            length = 20;
-        } else if (s->more) {
-            header->kind = SO_EVENT_CONTINUE;
-            length = 16;
-        } else return 0;
+        if (!debt->more) return 0;
+        header->kind = SO_EVENT_CONTINUE;
+        length = sizeof *header;
     }
-    if (amae_deliver(h, event, length, result)) return -1;
-    if (*result > 1 && *result < SO_AMAE_EXIT_BASE) return -1;
-    if (header->kind == SO_EVENT_ANSWER) {
-        s->request_count--;
-        memmove(s->requests + answered, s->requests + answered + 1,
-                (s->request_count - answered) * sizeof s->requests[0]);
-    } else if (header->kind == SO_EVENT_TIMER) {
-        s->timers[timer] = s->timers[--s->timer_count];
-    } else if (header->kind == SO_EVENT_LETTER) {
-        s->in_count--;
-        memmove(s->incoming, s->incoming + 1, s->in_count * sizeof s->incoming[0]);
-    } else if (header->kind == SO_EVENT_SPACE) s->blocked = 0;
+    if (amae_deliver(host, bytes, length, code)) return -1;
+    if (*code > SO_AMAE_MORE && *code < SO_AMAE_EXIT_BASE) return -1;
+    switch (header->kind) {
+    case SO_EVENT_ANSWER:
+        --debt->request_count;
+        for (unsigned n = answered; n < debt->request_count; n++) debt->requests[n] = debt->requests[n + 1];
+        break;
+    case SO_EVENT_TIMER:
+        --debt->timer_count;
+        for (unsigned n = due; n < debt->timer_count; n++) debt->timers[n] = debt->timers[n + 1];
+        break;
+    case SO_EVENT_LETTER:
+        --debt->in_count;
+        for (unsigned n = 0; n < debt->in_count; n++) debt->incoming[n] = debt->incoming[n + 1];
+        break;
+    case SO_EVENT_PRESENCE:
+        debt->presence_mask ^= 1u << peer;
+        break;
+    }
     return 1;
 }
 #endif

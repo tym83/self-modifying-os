@@ -776,6 +776,10 @@ __attribute__((export_name("amae_step"))) int32_t amae_step(int32_t ptr, int32_t
     const uint8_t *body = e + sizeof h;
     switch (h.kind) {
     case SO_EVENT_START: {
+        /* an interface version this module does not know: refuse to start */
+        struct so_event_start_prefix prefix;
+        memcpy(&prefix, body, sizeof prefix);
+        if (prefix.interface_version != SO_AMAE_INTERFACE_VERSION) return SO_AMAE_UNSUPPORTED_VERSION;
         /* arguments: "protocol" and the kernel ID in decimal */
         uint32_t n;
         memcpy(&n, body + 8, 4);

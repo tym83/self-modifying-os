@@ -451,15 +451,8 @@ static void protocol_tick(uint64_t now)
         for (unsigned n = 0; n < 32; n++) {
             uint32_t result = 0;
             int ran;
-            uint32_t changed = (proto.debt.presence_mask ^ job_presence()) & 7;
-            if (changed) {
-                unsigned peer = 0;
-                while (!(changed & (1u << peer))) peer++;
-                struct { struct so_event header; struct so_event_presence body; } event = {
-                    {SO_EVENT_PRESENCE, 0, now}, {peer, (job_presence() >> peer) & 1}};
-                ran = amae_deliver(&proto, &event, sizeof event, &result) ? -1 : 1;
-                if (ran > 0) proto.debt.presence_mask ^= 1u << peer;
-            } else ran = amae_poll(&proto, now, &result);
+            proto.hears = job_presence() & 7;
+            ran = amae_poll(&proto, now, &result);
             if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE)) {
                 os_printf("PROTOCOL kernel=%s error result=%u\n", KNAME, result);
                 proto_on = 0;

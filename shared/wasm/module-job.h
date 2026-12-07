@@ -217,16 +217,8 @@ static uint64_t job_work(unsigned operation, uint64_t now)
     if (now < job.host.debt.now) now = job.host.debt.now;
     uint32_t result = 0;
     int ran;
-    uint32_t changed = (job.host.debt.presence_mask ^ job_presence()) & 7;
-    if (changed) {
-        unsigned peer = 0;
-        while (!(changed & (1u << peer))) peer++;
-        struct { struct so_event header; struct so_event_presence body; } event = {
-            {SO_EVENT_PRESENCE, 0, now}, {peer, (job_presence() >> peer) & 1}
-        };
-        ran = amae_deliver(&job.host, &event, sizeof event, &result) ? -1 : 1;
-        if (ran > 0) job.host.debt.presence_mask ^= 1u << peer;
-    } else ran = amae_poll(&job.host, now, &result);
+    job.host.hears = job_presence() & 7;
+    ran = amae_poll(&job.host, now, &result);
     if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE)) {
         JOB_REPORT("MODULE error kernel=%u run=%lu code=%u\n", JOB_KERNEL, job.run, result);
         job.active = 0;

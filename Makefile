@@ -27,7 +27,7 @@ TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
-.PHONY: all check clean m1a-images
+.PHONY: all check clean m1a-images host-check
 all: $(B)/selfos.iso
 
 check: all
@@ -123,6 +123,14 @@ $(B)/m1a/lineage.img: $(B)/time.elf $(B)/graph-g1.elf $(B)/graphb-g1.elf tools/m
 	python3 tools/mkdisk.py lineage $@ --image time=$(B)/time.elf --image graph=$(B)/graph-g1.elf \
 		--image graphb=$(B)/graphb-g1.elf \
 		--source-hash $$(python3 tools/tree-hash.py . $(SOURCE_TREE))
+# regression checks of both kernels' Amae hosts (event order, space debt)
+host-check: $(SPEC_H)
+	mkdir -p $(B)/host-check
+	gcc -std=c11 -O1 -Wall -Wextra -Werror -DHOST='"../../kernels/time/module-host.h"' \
+		-o $(B)/host-check/time tests/amae-host/host-order.c && $(B)/host-check/time
+	gcc -std=c11 -O1 -Wall -Wextra -Werror -DHOST='"../../kernels/graph/wamr/module-host.h"' \
+		-o $(B)/host-check/graph tests/amae-host/host-order.c && $(B)/host-check/graph
+
 # the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
 ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin
 $(B)/rounds/%.wasm: tests/rounds/rounds.c $(SPEC_H)

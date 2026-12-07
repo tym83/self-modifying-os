@@ -313,8 +313,10 @@ starts immediately after the last padded argument and contains run count,
 round budget (default 10000), memory limit in 64-KiB pages, absence period
 (5000000000 ns), seed, wall-clock base, and environment pair count. Each pair
 is a name string then a value string. The host supplies `AMAE_CLOCK`,
-`AMAE_FATE` and `AMAE_DETERMINISTIC`. Unknown interface versions are refused
-before starting the module. The memory limit bounds both initial memory and
+`AMAE_FATE` and `AMAE_DETERMINISTIC`. A host offers only interface versions
+it implements. A module that receives a start event with an interface version
+it does not know returns 4 (`AMAE_UNSUPPORTED_VERSION`) from that `amae_step`,
+and the host treats the instance as failed to start. The memory limit bounds both initial memory and
 subsequent growth; migration retains this original limit. Continue carries
 no budget: the start event supplies it. Presence state is 0 absent or 1 back,
 derived by the host from heartbeat observations. Letter payloads are at most
@@ -326,7 +328,19 @@ Required exports: `memory`, `amae_init()->i32`, `amae_alloc(i32)->i32`, and
 `amae_alloc`, checks the returned unsigned address and complete length against
 linear memory, copies the event, and calls `amae_step`. Return 0 means all
 souls wait; 1 requests another continue event; 2..255 are errors (3 is stack
-drift); 256 plus an exit code terminates the instance. The module checks its
+drift, 4 an unsupported interface version in the start event); 256 plus an
+exit code terminates the instance.
+
+A host delivers one event per `amae_step`, in this normative order. The start
+event comes first and alone. After it, among the pending events, the host
+delivers answers first, then letters, space, presence, due timers, and
+continue last. Within one kind the oldest goes first: answers and letters in
+arrival order, presence changes by instance ID, due timers by earliest
+deadline. Due timers come after the other kinds because a module that keeps
+re-arming a short timer would otherwise starve its own letters. A space event
+is owed from the moment `letter_send` returns 0; the host clears that debt
+before delivering the space event, so a send refused again inside the space
+step earns the next space event. The module checks its
 own stack pointer at call boundaries. Its only mutable global is that stack
 pointer, restored to its initial value between calls. Application state lives
 in linear memory, so a snapshot contains memory and its size, not Wasm globals
@@ -670,6 +684,7 @@ const AMAE_EAGAIN = 11
 const AMAE_WAIT = 0
 const AMAE_MORE = 1
 const AMAE_STACK_DRIFT = 3
+const AMAE_UNSUPPORTED_VERSION = 4
 const AMAE_EXIT_BASE = 256
 const EVENT_START = 1
 const EVENT_LETTER = 2

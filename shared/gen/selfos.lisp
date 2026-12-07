@@ -12,6 +12,7 @@
 (defconstant +amae-wait+ #x0)
 (defconstant +amae-more+ #x1)
 (defconstant +amae-stack-drift+ #x3)
+(defconstant +amae-unsupported-version+ #x4)
 (defconstant +amae-exit-base+ #x100)
 (defconstant +event-start+ #x1)
 (defconstant +event-letter+ #x2)
