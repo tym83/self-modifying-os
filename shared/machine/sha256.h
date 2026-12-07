@@ -96,7 +96,7 @@ static __attribute__((unused)) void sha256_final(struct sha256 *s, uint8_t out[3
     }
 }
 
-static __attribute__((unused)) void sha256(const void *data, size_t n, uint8_t out[32])
+static __attribute__((unused)) void sha256_buf(const void *data, size_t n, uint8_t out[32])
 {
     struct sha256 s;
     sha256_init(&s);

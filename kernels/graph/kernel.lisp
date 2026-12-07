@@ -15,6 +15,8 @@
 (defconstant +notice-words+ (+ +shared-state+ 640)) ; per peer: space notices acted on
 (defconstant +taken-word+ (+ +shared-state+ 512))   ; takeovers done
 (defconstant +send-kick+ 0)
+;; a letter of the protocol module or the machinery, prepared on the C side
+(defconstant +send-machine+ 100)
 
 (defmacro ptable-field (off) `(+ +ptable-addr+ ,off))
 (defmacro part (k field) `(+ +ptable-addr+ +so-ptable-parts+ (* ,k +sizeof-so-partition+) ,field))
@@ -120,7 +122,7 @@
                     (= (%ld8 (ptable-field +so-ptable-leader+)) +self+)
                     (or (= writer +self+) (= writer +kernel-all+))))
              (rd (or w (/= (logand readers (ash 1 +self+)) 0) (= type +region-ptable+)))
-             (flags (logior 1 (if w 2 0) (if (= type +region-lapic+) #x18 0)))
+             (flags (logior 1 (if w 2 0) (if (or (= type +region-lapic+) (= type +region-device+)) #x18 0)))
              (rb (%ld (+ r +so-region-base+)))
              (re (+ rb (%ld (+ r +so-region-size+)))))
         ;; the own partition is already mapped with 2 MiB pages above
@@ -250,7 +252,9 @@
 (defun rule-outbox-send (outbox send)
   (let* ((k (node-d outbox 0)) (r (ring +self+ k)) (type (node-d send 0)) (tx (+ (tx-buf) 32)))
     (if (not (part-running k))
-        (list (act-pair send (new-agent +k-era+)) (act-park (+ +p-outbox+ k) outbox))
+        (progn
+          (when (= type +send-machine+) (wasm-work 20 (node-d send 1)))
+          (list (act-pair send (new-agent +k-era+)) (act-park (+ +p-outbox+ k) outbox)))
         (progn
           (cond
             ((= type +send-kick+)
@@ -282,6 +286,16 @@
              (outbox-send k +type-heartbeat+ +sizeof-so-heartbeat+))
             ((= type +type-boot+)
              (outbox-send k +type-boot+ 0))
+            ((= type +send-machine+)
+             ;; machine letter record: state, to, kind, type, len, then the bytes
+             (let* ((p (node-d send 1)) (len (%ld32 (+ p 16))) (i 0))
+               (while (< i len)
+                 (%st-obj (+ tx i) (%ld-obj (+ p 20 i)))
+                 (setq i (+ i 8)))
+               (if (ring-send r +self+ k (%ld32 (+ p 8)) (%ld32 (+ p 12)) len +generation+)
+                   (progn (%st (+ +sent-words+ (* 8 k)) (+ 1 (word +sent-words+ k)))
+                          (wasm-work 20 p))
+                   (wasm-work 21 p))))
             ((= type +type-corrupt+)
              ;; d1 = ring source, d2 = reason | epoch << 8, d3 = last good seq
              (%st8 (+ tx +so-corrupt-report-ring-src+) (node-d send 1))
@@ -333,6 +347,10 @@
               (setf (node-d l 7) (%ld8 (+ p +so-corrupt-report-reason+)))
               (setf (node-d l 8) (%ld32 (+ p +so-corrupt-report-epoch+)))
               (setf (node-d l 9) (%ld (+ p +so-corrupt-report-seq+))))))
+         ;; letters for the protocol module and the machinery go to the C side
+         (when (or (= (node-d l 2) +letter-kind-protocol+)
+                   (= (node-d l 0) +type-machine-req+) (= (node-d l 0) +type-machine-ans+))
+           (wasm-work 19 rx))
          (setf (node-d inbox 10) (+ 1 (node-d inbox 10)))
          (list (act-free pull) (act-pair inbox l))))
       ((= st 3)
@@ -573,6 +591,8 @@
             (dotimes (i (truncate +sizeof-so-ptable+ 8))
               (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
             (%st +taken-word+ (+ 1 (%ld +taken-word+)))
+            ;; the new leader owns the lineage disk and records the lead change
+            (wasm-work 22 k)
             (say "TAKEOVER kernel=graph peer=" (:str (peer-name k)) " gen=" gen " start rc=" rc
                  " leader=" (:str (self-name)) " successor=" (:str (peer-name k)))))
 
@@ -616,6 +636,15 @@
         (%st (+ +notice-words+ (* 8 k)) (%ld32 (cons-page r +so-ring-consumer-space-notices+)))
         (connect (+ +p-outbox+ k) (make-send +send-kick+ (%ld +ticks-word+) 0))))))
 
+;;; The protocol module and the machinery run once per tick on the first CPU;
+;;; their letters leave through the outboxes like every other letter.
+(defun machine-tick (now)
+  (wasm-work 17 (* now 100000000))
+  (let ((p (wasm-work 18 0)))
+    (while (/= p 0)
+      (connect (+ +p-outbox+ (%ld32 (+ p 4))) (make-send +send-machine+ p 0))
+      (setq p (wasm-work 18 0)))))
+
 (defun main-loop (slot)
   (let ((seen-timer (%ld +ctr-timer+)) (seen-letter (%ld +ctr-letter+)))
     (while t
@@ -635,7 +664,8 @@
                 (dotimes (i 10)
                   (let ((step (new-agent +k-module-step+)))
                     (setf (node-d step 0) (* now 100000000))
-                    (connect +p-module+ step))))
+                    (connect +p-module+ step)))
+                (machine-tick now))
               (setq did t)))
           (serial-poll))
         (let ((n 0))
@@ -735,5 +765,6 @@
   (let ((tps (lapic-calibrate)))
     (say "TIMER kernel=graph lapic_ticks_per_s=" tps)
     (%handoff +handoff-fn-lapic-timer+ +vec-timer+ (truncate tps +tick-hz+) 1))
+  (wasm-work 16 (* (%ld +ticks-word+) 100000000))
   (log-drain)
   (%st (%label-addr "release.word") 1))

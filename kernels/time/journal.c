@@ -15,7 +15,13 @@
 #define JHDR_MAGIC 0x4C414E524E4A4C45ull
 
 enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC, J_WORK, J_RESULT,
-       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER };
+       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER, J_ANSWER };
+
+/* J_ANSWER: the machinery's answer to a request of time's protocol module */
+struct j_answer {
+    u32 id, len;
+    u8 bytes[SO_LINEAGE_RECORD_SIZE + 64];
+};
 
 struct work {
     u64 id, input, result;
@@ -219,6 +225,12 @@ static void fold(const struct jentry *e)
         wasm_work(7, (u64)(uintptr_t)e->payload);
         st.module_hash = wasm_state_hash();
         break;
+    case J_ANSWER: {
+        const struct j_answer *a = (const void *)e->payload;
+        wasm_replay_mode(module_replay, st.hears);
+        protocol_answer(a->id, a->bytes, a->len);
+        break;
+    }
     case J_WORK:
         if (st.pending.id) panic("overlapping journal work");
         memcpy(&st.pending, e->payload, sizeof st.pending);
@@ -281,8 +293,21 @@ static void fold(const struct jentry *e)
         struct peer_state *p = &st.peer[h->src % 3];
         p->letters++;
         p->last_seq = h->seq;
+        if (h->kind == SO_LETTER_KIND_PROTOCOL) {
+            wasm_replay_mode(module_replay, st.hears);
+            protocol_letter(h->src, pl, h->payload_len);
+            break;
+        }
         if (h->kind != SO_LETTER_KIND_SYSTEM)
             break;
+        if (h->type == SO_TYPE_MACHINE_ANS && h->payload_len >= sizeof(struct so_machine_header)) {
+            const struct so_machine_header *mh = (const void *)pl;
+            if (mh->origin == SO_KERNEL_TIME && mh->length == h->payload_len - sizeof *mh) {
+                wasm_replay_mode(module_replay, st.hears);
+                protocol_answer(mh->request, pl + sizeof *mh, mh->length);
+            }
+            break;
+        }
         if (h->type == SO_TYPE_DATA) {
             int ok = h->payload_len == SO_DATA_PAYLOAD;
             for (u32 i = 0; ok && i < h->payload_len; i++)
@@ -321,6 +346,7 @@ static void fold(const struct jentry *e)
         u64 now = st.ticks * (1000000000 / SO_TICK_HZ);
         if (e->type == J_TICK) {
             for (unsigned i = 0; i < 10; i++) wasm_work(1, now);
+            protocol_step(now);
         } else wasm_work(st.cmd == CMD_BASELINE ? 2 : st.cmd_arg ? 8 : 3, now);
         st.module_hash = wasm_state_hash();
     }
@@ -399,6 +425,29 @@ static void send_letter(unsigned k, u8 kind, u16 type, const void *p, u32 len)
 static void send_to(unsigned k, u16 type, const void *p, u32 len)
 {
     send_letter(k, SO_LETTER_KIND_SYSTEM, type, p, len);
+}
+
+void time_send_system(unsigned k, u16 type, const void *p, u32 len)
+{
+    if (k < 3 && k != SO_KERNEL_TIME)
+        send_to(k, type, p, len);
+}
+
+/* Answers from the machinery wait here until the recorder journals them. */
+#define ANSWER_BOX 16
+static struct j_answer answer_box[ANSWER_BOX];
+static volatile u64 answer_head, answer_tail;
+
+void time_post_answer(u32 id, const u8 *p, u32 len)
+{
+    while (answer_head - __atomic_load_n(&answer_tail, __ATOMIC_ACQUIRE) == ANSWER_BOX)
+        cpu_relax();
+    struct j_answer *a = &answer_box[answer_head % ANSWER_BOX];
+    a->id = id;
+    a->len = len > sizeof a->bytes ? (u32)sizeof a->bytes : len;
+    memcpy(a->bytes, p, a->len);
+    __atomic_store_n(&answer_head, answer_head + 1, __ATOMIC_RELEASE);
+    ho_send_ipi(ptable->parts[SO_KERNEL_TIME].apic_ids[1], SO_VEC_WAKE);
 }
 
 /* The timer value of the executor at its last heartbeat step (spec section 3). */
@@ -500,6 +549,16 @@ static void effects(const struct jentry *e)
     }
     case J_TICK:
         effects_tick();
+        /* what the protocol module asked for in this entry */
+        for (unsigned i = 0; i < proto_nout; i++)
+            if (proto_out[i].to < 3 && proto_out[i].to != SO_KERNEL_TIME &&
+                ptable->parts[proto_out[i].to].state == SO_PART_RUNNING)
+                send_letter(proto_out[i].to, SO_LETTER_KIND_PROTOCOL, 0, proto_out[i].bytes, proto_out[i].len);
+        for (unsigned i = 0; i < proto_nreq; i++)
+            if (machine_submit(&proto_req[i]))
+                kprintf("MACHINE kernel=time request %u refused: queue full\n", proto_req[i].id);
+        proto_nout = proto_nreq = 0;
+        machine_poll();
         break;
     case J_IPI:
         effects_send();
@@ -515,6 +574,8 @@ static void effects(const struct jentry *e)
             kprintf("REPORT kernel=time from=%s ring=%s->%s reason=%u epoch=%u seq=%lu\n", kname(h->src),
                     kname(c->ring_src), kname(c->ring_dst), c->reason, c->epoch, c->seq);
         }
+        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ)
+            machine_serve(e->payload + sizeof *h, h->payload_len);
         if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_BOOT)
             kprintf("PEER kernel=time peer=%s gen=%u booted\n", kname(h->src), h->sender_gen);
         break;
@@ -580,6 +641,16 @@ void executor_main(const struct so_bootinfo *bi, int cold)
     }
     u64 off = 0;
     memset(&st, 0, sizeof st);
+    /* with a lineage disk every kernel runs the protocol module (spec section 10) */
+    int disk = 0;
+    for (unsigned i = 0; i < ptable->ndevice; i++)
+        if (ptable->devices[i].type == SO_DEV_VIRTIO_BLK) disk = 1;
+    const struct so_image *pm = image_find(ptable, (u8)SO_IMAGE_PROTOCOL, 1);
+    if (disk && pm) {
+        wasm_replay_mode(!cold, 1);
+        int rc = protocol_open((const u8 *)pm->base, (u32)pm->size, 0);
+        kprintf("PROTOCOL kernel=time start rc=%d bytes=%lu\n", rc, pm->size);
+    }
     if (cold) {
         memset((void *)JOURNAL_BASE, 0, 0x2000);
         JHDR->magic = JHDR_MAGIC;
@@ -646,6 +717,9 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         execute_work(&dispatch);
     recorder_tick_base = last_tick;
     rec_lt = JHDR->count;
+    /* the leader owns the lineage disk; after a cold UEFI boot it also
+       records what the loader did with the marks */
+    machine_init(cold && uefi_boot ? &boot_state : 0);
     boot_release_recorder();
 
     for (;;) {
@@ -793,6 +867,12 @@ void recorder_main(void)
             }
             if (consumed && ring_space_notice(r))
                 ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
+        }
+        while (answer_tail != __atomic_load_n(&answer_head, __ATOMIC_ACQUIRE)) {
+            const struct j_answer *a = &answer_box[answer_tail % ANSWER_BOX];
+            j_append(J_ANSWER, a, (u16)(8 + a->len));
+            __atomic_store_n(&answer_tail, answer_tail + 1, __ATOMIC_RELEASE);
+            appended = 1;
         }
         if (work_inflight && __atomic_load_n(&completion_ready, __ATOMIC_ACQUIRE)) {
             j_append(J_RESULT, &completed, sizeof completed);

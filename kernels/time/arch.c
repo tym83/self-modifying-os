@@ -155,9 +155,18 @@ void paging_build(const struct so_ptable *t, u8 self)
             w = t->leader == self;
         if (!rd)
             continue;
-        u64 flags = (w ? PTE_W : 0) | (r->type == SO_REGION_LAPIC ? PTE_UC : 0);
+        u64 flags = (w ? PTE_W : 0) | (r->type == SO_REGION_LAPIC || r->type == SO_REGION_DEVICE ? PTE_UC : 0);
         for (u64 a = r->base; a < r->base + r->size; a += 4096)
             map_4k(a, flags);
+    }
+}
+
+/* The lineage disk registers become writable for a new owner. */
+void paging_make_writable(u64 base, u64 size)
+{
+    for (u64 a = base & ~0xFFFull; a < base + size; a += 4096) {
+        map_4k(a, PTE_W | PTE_UC);
+        __asm__ volatile("invlpg (%0)" ::"r"(a) : "memory");
     }
 }
 

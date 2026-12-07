@@ -199,7 +199,7 @@ static uint8_t *load_slot(uint64_t lba, uint32_t kernel, uint32_t *generation, u
     uint8_t *img = pages_below_4g(count * SO_SECTOR_SIZE);
     read_sectors(lba + 1, count, img);
     uint8_t digest[32];
-    sha256(img, h.size, digest);
+    sha256_buf(img, h.size, digest);
     if (memcmp(digest, h.hash, 32))
         return 0;
     *generation = h.generation;
@@ -537,7 +537,7 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system)
         putu(marks);
         puts_(" sha256=");
         uint8_t d[32];
-        sha256(imgs[k], sizes[k], d);
+        sha256_buf(imgs[k], sizes[k], d);
         puthex(d, 8);
         puts_("\n");
     }

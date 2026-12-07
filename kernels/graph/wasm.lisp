@@ -23,6 +23,14 @@
 (native-bridge wasm-output wasm-write 2)
 (native-bridge wasm-cpu-id wasm-cpu 0)
 (native-bridge wasm-time wasm-clock 0)
+(defun wasm-handoff-call (fn q)
+  ;; the machinery uses the two partition operations of the handoff code
+  (if (= fn +handoff-fn-stop-cpus+)
+      (%handoff +handoff-fn-stop-cpus+ q 0 0)
+      (if (= fn +handoff-fn-start-partition+)
+          (%handoff +handoff-fn-start-partition+ q 0 0)
+          -22)))
+(native-bridge wasm-handoff wasm-handoff-call 2)
 
 (defun wasm-work (operation now)
   (%sti)
@@ -42,6 +50,7 @@
   (%st (+ +wasm-services+ 24) (%label-addr wasm-cpu-id))
   (%st (+ +wasm-services+ 32) (%label-addr wasm-time))
   (%st (+ +wasm-services+ 56) +self+)
+  (%st (+ +wasm-services+ 64) (%label-addr wasm-handoff))
   (dotimes (slot 2)
     (let ((p (page-alloc 512)))
       (when (= p 0) (fatal "WAMR native stack allocation"))

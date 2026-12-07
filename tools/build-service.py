@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""The milestone-1 build service (shared/spec.md section 11).
+
+THIS IS THE MILESTONE-1 BUILD PATH. The compilers do not run inside the
+kernels yet; the in-kernel compiler replaces this service, and the build
+mailbox goes with it.
+
+The service runs on the stand next to QEMU and sees the guest RAM through the
+shared memory backend file, the way a device sees its registers and DMA area.
+Kernel k's mailbox is at BUILD_BASE + k * BUILD_STRIDE. Every kernel has its
+own builder: a directory with its own copy of the pinned toolchain (gcc and
+its cc1, binutils, SBCL with its core) and its own work tree, and every
+request runs as a separate process of that builder. The author's and the
+witness's builds are therefore independent processes with independent
+toolchain copies; tool_hash names the builder.
+
+  build-service.py --ram FILE --store DIR [--image FILE ...]
+
+The store keeps source trees by source hash (tools/tree-hash.py), candidate
+parents, images by SHA-256, the builders and the regression corpus of every
+candidate the checker rejected.
+"""
+import argparse
+import hashlib
+import json
+import mmap
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from selfos_spec import C, offset, pack, unpack  # noqa: E402
+
+SOURCE_TREE = ["Makefile", "boot", "kernels", "shared", "tools"]
+KERNEL_NAMES = {0: "time", 1: "graph", 2: "graphb"}
+TOOLS = ["gcc", "as", "ld", "ar", "ranlib", "objcopy", "sbcl"]
+
+
+def tree_hash(root):
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tree_hash", os.path.join(ROOT, "tools", "tree-hash.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.tree_hash(root, SOURCE_TREE)
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def copy_tree(src, dst):
+    os.makedirs(dst, exist_ok=True)
+    for part in SOURCE_TREE:
+        s = os.path.join(src, part)
+        if os.path.isdir(s):
+            shutil.copytree(s, os.path.join(dst, part), ignore=shutil.ignore_patterns("build", "__pycache__"),
+                            dirs_exist_ok=True)
+        else:
+            shutil.copy2(s, os.path.join(dst, part))
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        for d in ("trees", "parents", "images", "corpus"):
+            os.makedirs(os.path.join(path, d), exist_ok=True)
+        self.lock = threading.Lock()
+
+    def tree(self, h):
+        return os.path.join(self.path, "trees", h)
+
+    def put_tree(self, src):
+        h = tree_hash(src)
+        with self.lock:
+            if not os.path.isdir(self.tree(h)):
+                tmp = self.tree(h) + ".tmp"
+                shutil.rmtree(tmp, ignore_errors=True)
+                copy_tree(src, tmp)
+                os.rename(tmp, self.tree(h))
+        return h
+
+    def put_image(self, data):
+        h = hashlib.sha256(data).hexdigest()
+        p = os.path.join(self.path, "images", h)
+        if not os.path.exists(p):
+            with open(p + ".tmp", "wb") as f:
+                f.write(data)
+            os.rename(p + ".tmp", p)
+        return h
+
+    def image(self, h):
+        p = os.path.join(self.path, "images", h)
+        return open(p, "rb").read() if os.path.exists(p) else None
+
+    def set_parent(self, child, parent):
+        open(os.path.join(self.path, "parents", child), "w").write(parent)
+
+    def parent(self, child):
+        p = os.path.join(self.path, "parents", child)
+        return open(p).read().strip() if os.path.exists(p) else None
+
+
+class Builder:
+    """One kernel's builder: own toolchain copy, own work tree, own processes."""
+
+    def __init__(self, store, kernel):
+        self.kernel = kernel
+        self.dir = os.path.join(store.path, f"builder-{KERNEL_NAMES[kernel]}")
+        self.bin = os.path.join(self.dir, "toolchain", "bin")
+        self.work = os.path.join(self.dir, "work")
+        self.gcc_lib = os.path.join(self.dir, "toolchain", "lib", "gcc")
+        self.sbcl_home = os.path.join(self.dir, "toolchain", "lib", "sbcl")
+        self.install()
+        self.tool_hash = self.manifest_hash()
+
+    def install(self):
+        if os.path.exists(os.path.join(self.dir, "toolchain", "MANIFEST")):
+            return
+        os.makedirs(self.bin, exist_ok=True)
+        for t in TOOLS:
+            shutil.copy2(os.path.realpath(shutil.which(t)), os.path.join(self.bin, t))
+        # gcc's own programs (cc1, collect2) and headers, found through GCC_EXEC_PREFIX
+        libexec = os.path.dirname(subprocess.check_output(["gcc", "-print-prog-name=cc1"], text=True).strip())
+        triple_ver = os.path.relpath(libexec, os.path.dirname(os.path.dirname(libexec)))
+        shutil.copytree(libexec, os.path.join(self.gcc_lib, triple_ver), dirs_exist_ok=True)
+        os.makedirs(self.sbcl_home, exist_ok=True)
+        core = subprocess.check_output(["sbcl", "--noinform", "--non-interactive", "--eval",
+                                        "(progn (princ sb-ext:*core-pathname*) (terpri))"], text=True).strip()
+        shutil.copy2(core, os.path.join(self.sbcl_home, "sbcl.core"))
+        lines = []
+        for dirpath, _, names in sorted(os.walk(os.path.join(self.dir, "toolchain"))):
+            for n in sorted(names):
+                p = os.path.join(dirpath, n)
+                if os.path.isfile(p) and n != "MANIFEST":
+                    rel = os.path.relpath(p, os.path.join(self.dir, "toolchain"))
+                    lines.append(f"{hashlib.sha256(open(p, 'rb').read()).hexdigest()}  {rel}")
+        with open(os.path.join(self.dir, "toolchain", "MANIFEST"), "w") as f:
+            f.write(f"builder {KERNEL_NAMES[self.kernel]}\n" + "\n".join(lines) + "\n")
+
+    def manifest_hash(self):
+        return hashlib.sha256(open(os.path.join(self.dir, "toolchain", "MANIFEST"), "rb").read()).digest()
+
+    def env(self):
+        e = dict(os.environ)
+        e["PATH"] = self.bin + ":" + e.get("PATH", "/usr/bin:/bin")
+        e["GCC_EXEC_PREFIX"] = self.gcc_lib + "/"
+        e["SBCL_HOME"] = self.sbcl_home
+        e["CC"] = os.path.join(self.bin, "gcc")
+        e["SOURCE_DATE_EPOCH"] = "1700000000"
+        return e
+
+    def build(self, tree, target, generation):
+        """Build TARGET's image of GENERATION from TREE; (image bytes, log tail)."""
+        os.makedirs(self.work, exist_ok=True)
+        # only changed files get a new time stamp, so make rebuilds what changed
+        subprocess.run(["rsync", "-rlc", "--delete", "--exclude=/build", "--exclude=/deps", tree + "/", self.work + "/"],
+                       check=True)
+        deps = os.path.join(self.work, "deps")
+        if not os.path.islink(deps):
+            os.symlink(os.path.join(ROOT, "deps"), deps)
+        name = {0: "build/time.elf", 1: f"build/graph-g{generation}.elf", 2: f"build/graphb-g{generation}.elf"}[target]
+        p = subprocess.run(["nice", "make", "-j4", name], cwd=self.work, env=self.env(), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        tail = p.stdout[-400:]
+        if p.returncode:
+            return None, tail
+        return open(os.path.join(self.work, name), "rb").read(), tail
+
+
+class Service:
+    def __init__(self, ram, store, images):
+        self.f = open(ram, "r+b")
+        self.mem = mmap.mmap(self.f.fileno(), 0)
+        self.store = Store(store)
+        self.builders = {k: Builder(self.store, k) for k in (0, 1, 2)}
+        self.seed = self.store.put_tree(ROOT)
+        self.checker_dir = os.path.join(self.store.path, "checker")
+        shutil.rmtree(self.checker_dir, ignore_errors=True)
+        shutil.copytree(os.path.join(ROOT, "tools", "checker"), self.checker_dir,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        h = hashlib.sha256()
+        for n in sorted(os.listdir(self.checker_dir)):
+            data = open(os.path.join(self.checker_dir, n), "rb").read()
+            h.update(f"tools/checker/{n}".encode() + b"\0" + struct.pack("<Q", len(data)) + data)
+        self.checker_hash = h.digest()
+        for path in images:
+            self.store.put_image(open(path, "rb").read())
+        self.busy = {}
+        log(f"service ready seed={self.seed[:16]} checker={self.checker_hash.hex()[:16]} "
+            + " ".join(f"{KERNEL_NAMES[k]}={b.tool_hash.hex()[:16]}" for k, b in self.builders.items()))
+
+    def base(self, k):
+        return C["BUILD_BASE"] + k * C["BUILD_STRIDE"]
+
+    def read_box(self, k):
+        n = 496
+        return unpack("so_build_mailbox", bytes(self.mem[self.base(k):self.base(k) + n]))
+
+    def write_fields(self, k, **fields):
+        for name, value in fields.items():
+            o = self.base(k) + offset("so_build_mailbox", name)
+            if isinstance(value, (bytes, bytearray)):
+                self.mem[o:o + len(value)] = value
+            else:
+                self.mem[o:o + 4] = struct.pack("<I", value)
+
+    def finish(self, k, request, image=None, **fields):
+        if image is not None:
+            o = self.base(k) + C["BUILD_IMAGE_OFFSET"]
+            self.mem[o:o + len(image)] = image
+            fields["image_size"] = len(image)
+        self.write_fields(k, **fields)
+        self.mem[self.base(k) + 12:self.base(k) + 16] = struct.pack("<I", request)  # done, last
+
+    def handle(self, k, box):
+        req, op = box["request"], box["operation"]
+        name = KERNEL_NAMES[k]
+        try:
+            if op == C["BUILD_OP_BUILD"]:
+                self.do_build(k, req, box)
+            elif op == C["BUILD_OP_CHECK"]:
+                self.do_check(k, req, box)
+            elif op == C["BUILD_OP_FETCH"]:
+                data = self.store.image(box["image_hash"].hex())
+                if data is None:
+                    log(f"{name} FETCH {box['image_hash'].hex()[:16]}: not in the store")
+                    self.finish(k, req, status=1)
+                else:
+                    log(f"{name} FETCH {box['image_hash'].hex()[:16]} size={len(data)}")
+                    self.finish(k, req, image=data, status=0)
+            else:
+                self.finish(k, req, status=1)
+        except Exception as e:  # a failed request answers, it never hangs the kernel
+            log(f"{name} request {req} failed: {e!r}")
+            self.finish(k, req, status=1, reason=str(e).encode()[:255], reason_length=min(255, len(str(e))))
+        finally:
+            self.busy.pop(k, None)
+
+    def do_build(self, k, req, box):
+        target, gen = box["target"], box["generation"]
+        patch = box["patch"].split(b"\0")[0].decode()
+        if patch:
+            base = box["base_hash"].hex()
+            if not os.path.isdir(self.store.tree(base)):
+                raise RuntimeError(f"unknown base tree {base[:16]}")
+            tmp = os.path.join(self.store.path, f"cand-{k}-{req}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            copy_tree(self.store.tree(base), tmp)
+            pf = os.path.join(ROOT, "tests", "rounds", "patches", patch + ".patch")
+            subprocess.run(["patch", "-s", "-p1", "-d", tmp, "-i", pf], check=True)
+            source = self.store.put_tree(tmp)
+            shutil.rmtree(tmp)
+            self.store.set_parent(source, base)
+            role = "author"
+        else:
+            source = box["source_hash"].hex()
+            role = "witness"
+        if not os.path.isdir(self.store.tree(source)):
+            raise RuntimeError(f"unknown source tree {source[:16]}")
+        b = self.builders[k]
+        t0 = time.time()
+        log(f"{KERNEL_NAMES[k]} BUILD {role} target={KERNEL_NAMES[target]} gen={gen} patch={patch or '-'} "
+            f"source={source[:16]}")
+        image, tail = b.build(self.store.tree(source), target, gen)
+        if image is None:
+            log(f"{KERNEL_NAMES[k]} BUILD failed: {tail}")
+            self.finish(k, req, status=1, reason=tail.encode()[-255:], reason_length=min(255, len(tail)))
+            return
+        ih = self.store.put_image(image)
+        log(f"{KERNEL_NAMES[k]} BUILD {role} done image={ih[:16]} size={len(image)} "
+            f"seconds={time.time() - t0:.0f} builder={b.tool_hash.hex()[:16]}")
+        self.finish(k, req, image=image, status=0, source_hash=bytes.fromhex(source), image_hash=bytes.fromhex(ih),
+                    tool_hash=b.tool_hash)
+
+    def do_check(self, k, req, box):
+        source, ih = box["source_hash"].hex(), box["image_hash"].hex()
+        base = self.store.parent(source)
+        image = self.store.image(ih)
+        if base is None or image is None:
+            raise RuntimeError("CHECK of an unknown candidate")
+        img_path = os.path.join(self.store.path, "images", ih)
+        corpus = os.path.join(self.store.path, "corpus")
+        p = subprocess.run([sys.executable, os.path.join(self.checker_dir, "checker.py"), "check",
+                            "--kernel", KERNEL_NAMES[box["target"]], "--base", self.store.tree(base),
+                            "--candidate", self.store.tree(source), "--image", img_path,
+                            "--task-class", str(box["task_class"]), "--corpus", os.path.join(ROOT, "tests", "corpus"),
+                            "--corpus", corpus], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        verdict = [l for l in p.stdout.splitlines() if l.startswith("verdict")]
+        reason = verdict[-1] if verdict else p.stdout[-200:]
+        log(f"{KERNEL_NAMES[k]} CHECK {ih[:16]}: {reason}")
+        if p.returncode:
+            # the rejected candidate joins the regression corpus for good
+            name = f"rejected-{ih[:16]}"
+            d = os.path.join(corpus, name)
+            if not os.path.isdir(d):
+                os.makedirs(d)
+                shutil.copy(img_path, os.path.join(d, "image.elf"))
+                json.dump({"kind": "image", "file": "image.elf", "expect": "reject", "reason": reason},
+                          open(os.path.join(d, "entry.json"), "w"))
+                with open(os.path.join(corpus, "HISTORY"), "a") as f:
+                    f.write(name + "\n")
+        r = reason.encode()[:255]
+        self.finish(k, req, status=0 if p.returncode == 0 else 1, reason=r, reason_length=len(r),
+                    tool_hash=self.checker_hash)
+
+    def run(self):
+        last = {0: 0, 1: 0, 2: 0}
+        while True:
+            for k in (0, 1, 2):
+                try:
+                    box = self.read_box(k)
+                except ValueError:
+                    continue
+                if box["magic"] != C["BUILD_MAGIC"] or box["request"] in (0, box["done"], last[k]) or k in self.busy:
+                    continue
+                last[k] = box["request"]
+                self.busy[k] = True
+                threading.Thread(target=self.handle, args=(k, box), daemon=True).start()
+            time.sleep(0.2)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ram", required=True)
+    ap.add_argument("--store", required=True)
+    ap.add_argument("--image", action="append", default=[])
+    a = ap.parse_args()
+    for _ in range(300):
+        if os.path.exists(a.ram) and os.path.getsize(a.ram) > C["BUILD_BASE"] + 3 * C["BUILD_STRIDE"]:
+            break
+        time.sleep(0.1)
+    Service(a.ram, a.store, a.image).run()
+
+
+if __name__ == "__main__":
+    main()

@@ -65,6 +65,28 @@ void wasm_work(unsigned operation, u64 now);
 void wasm_replay_mode(int replay, u32 hears);
 u64 wasm_state_hash(void);
 
+/* the protocol module and the machinery under it (spec section 10) */
+struct proto_letter_out { u32 to, len; u8 bytes[SO_LETTER_MAX_PAYLOAD]; };
+struct proto_request_out { u32 id, op, arg, arg2, len; u8 bytes[SO_LINEAGE_RECORD_SIZE]; };
+extern struct proto_letter_out proto_out[];
+extern unsigned proto_nout;
+extern struct proto_request_out proto_req[];
+extern unsigned proto_nreq;
+int protocol_open(const u8 *bytes, u32 length, u64 now);
+void protocol_step(u64 now);
+void protocol_letter(u32 src, const u8 *p, u32 n);
+void protocol_answer(u32 id, const u8 *p, u32 n);
+int protocol_running(void);
+void machine_init(const struct so_boot_state *bs);
+int machine_submit(const struct proto_request_out *r);
+void machine_poll(void);
+void machine_serve(const u8 *payload, u32 len);
+void time_send_system(unsigned k, u16 type, const void *p, u32 len);
+void time_post_answer(u32 id, const u8 *p, u32 len);
+i32 partition_stop(u8 kernel);
+i32 partition_start_image(u8 kernel, u32 gen, u64 addr, u64 size);
+void paging_make_writable(u64 base, u64 size);
+
 extern const u8 handoff_blob[];
 void ho_lapic_enable(void);
 u32 ho_lapic_id(void);

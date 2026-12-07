@@ -118,6 +118,44 @@ i32 partition_restart(u8 kernel, u32 gen, u32 reason)
     return rc;
 }
 
+/* Stop a running partition with INIT (slot_stop). Leader only. */
+i32 partition_stop(u8 kernel)
+{
+    struct so_partition *p = &ptable->parts[kernel];
+    if (p->state != SO_PART_RUNNING)
+        return 0;
+    struct so_handoff_req q;
+    fill_req(&q, kernel, p->generation, SO_BOOT_BY_LEADER);
+    p->state = SO_PART_STOPPED;
+    ptable_seal(ptable);
+    return ho_stop_cpus(&q);
+}
+
+/* Start an image that the lineage owner checked (slot_start). */
+i32 partition_start_image(u8 kernel, u32 gen, u64 addr, u64 size)
+{
+    struct so_partition *p = &ptable->parts[kernel];
+    struct so_handoff_req q;
+    fill_req(&q, kernel, gen, SO_BOOT_BY_LEADER);
+    q.image_addr = addr;
+    q.image_size = size;
+    if (p->state == SO_PART_RUNNING) {
+        p->state = SO_PART_STOPPED;
+        ptable_seal(ptable);
+        i32 rc = ho_stop_cpus(&q);
+        if (rc < 0)
+            return rc;
+    }
+    i32 rc = ho_start_partition(&q);
+    if (rc == (i32)p->ncpus) {
+        p->state = SO_PART_RUNNING;
+        p->generation = gen;
+        p->boots++;
+        ptable_seal(ptable);
+    }
+    return rc;
+}
+
 /* ---- ACPI ---- */
 struct acpi_hdr {
     char sig[4];
@@ -434,7 +472,8 @@ void time_cold_main(u32 magic, u64 mbi)
             vd->owner = pt.leader;
             vd->port = (u16)bdf;
             vd->mmio = v.region_base;
-            add_region(&pt, SO_REGION_DEVICE, pt.leader, (u8)(1u << pt.leader), 0, 0, v.region_base, v.region_size);
+            /* every kernel maps the registers read-only; the owner alone writes them */
+            add_region(&pt, SO_REGION_DEVICE, pt.leader, 7, 0, 0, v.region_base, v.region_size);
             kprintf("DISK virtio-blk bdf=%x registers=%lx+%lx owner=%u\n", bdf, v.region_base, v.region_size,
                     pt.leader);
         }

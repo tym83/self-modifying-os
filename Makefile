@@ -123,7 +123,14 @@ $(B)/m1a/lineage.img: $(B)/time.elf $(B)/graph-g1.elf $(B)/graphb-g1.elf tools/m
 	python3 tools/mkdisk.py lineage $@ --image time=$(B)/time.elf --image graph=$(B)/graph-g1.elf \
 		--image graphb=$(B)/graphb-g1.elf \
 		--source-hash $$(python3 tools/tree-hash.py . $(SOURCE_TREE))
-m1a-images: $(B)/m1a/boot.img $(B)/m1a/lineage.img $(B)/graphb-g2.elf
+# the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
+ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin
+$(B)/rounds/%.wasm: tests/rounds/rounds.c $(SPEC_H)
+	mkdir -p $(B)/rounds
+	clang-18 --target=wasm32 -mcpu=mvp -O2 -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+		$(REPRO) -DSCENARIO=S_$$(echo $* | tr a-z A-Z) -Wl,--no-entry -Wl,-z,stack-size=16384 \
+		-Wl,--initial-memory=131072 -Wl,--max-memory=2097152 -o $@ $<
+m1a-images: $(patsubst %,$(B)/rounds/%.wasm,$(ROUNDS)) $(B)/m1a/boot.img $(B)/m1a/lineage.img $(B)/graphb-g2.elf
 
 clean:
 	rm -rf build
