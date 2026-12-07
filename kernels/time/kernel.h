@@ -56,6 +56,11 @@ static inline void barrier(void) { __asm__ volatile("mfence" ::: "memory"); }
 #define WRITE_ONCE(x, v) (*(volatile __typeof__(x) *)&(x) = (v))
 
 /* ---- arch.c ---- */
+void pages_init(void);
+void *page_alloc(u32 count);
+int page_free(void *p);
+void pages_check(void);
+
 extern const u8 handoff_blob[];
 void ho_lapic_enable(void);
 u32 ho_lapic_id(void);

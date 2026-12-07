@@ -56,7 +56,7 @@ $(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld
 # different generation numbers
 LISPC := $(wildcard tools/lispc/*.lisp)
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
-	kernels/graph/stubs.lisp kernels/graph/kernel.lisp
+	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp
 $(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
 	nice sbcl --script tools/lispc/main.lisp $@ 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)

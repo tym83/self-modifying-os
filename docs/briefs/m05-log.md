@@ -287,3 +287,18 @@ Updated the ABI conformance module to asynchronous request signatures and real
 separate answer events in its CLI host fixture, including duplicate rejection,
 continue codes 1 then 0, and sent code 1. Both host suites: 34 modules passed,
 0 failed. `nice make -j4 check` passed on the stand; no handoff bytes changed.
+
+## Physical page allocators
+
+Added independent C and Lisp contiguous-page allocators, bounded by their own
+partition-table entries. Time excludes the loaded image and persistent journal;
+graph excludes its fixed runtime and per-CPU heaps. Both clear newly allocated
+pages, track complete allocation runs, reject invalid/interior/double frees,
+and return failure on exhaustion without changing ownership. Each boot runs
+2048 allocation/free operations with varying run sizes and permuted release
+order, verifies zeroing and retained bytes, and ends with zero used pages.
+The first graph build exposed unsupported `mod` syntax in lispc; replaced it
+with existing arithmetic primitives. `nice make -j4 check` then passed and
+`nice tests/m0.sh` again reported `m0: 10/10 checks passed`, including replay
+hash 4bf2df9e48c76c04ec429f22068c8ac15c270ea67d39823f310d319e9e70169b.
+Stand evidence: build/pages-build.log and build/pages-m0.log.

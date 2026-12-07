@@ -15,5 +15,6 @@ SECTIONS
     . = ALIGN(4096);
     .data : { *(.data .data.*) }
     .bss : { *(.bss .bss.*) *(COMMON) }
+    _kernel_end = ALIGN(4096);
     /DISCARD/ : { *(.eh_frame) *(.note .note.*) *(.comment) }
 }
