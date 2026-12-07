@@ -390,3 +390,19 @@ Native memory-grow cases now run their unmodified binaries: wasm3's resource
 limit and WAMR's InstantiationArgs.max_memory_pages enforce the supplied quota.
 After removing build-time maximum rewriting, both native suites still pass
 93/93; `nice make -j4 check` remains green (build/quota-build.log).
+
+## External page-table audit
+
+Added tests/page_permissions.py. With QEMU stopped, it obtains CR3 for every
+running CPU, reads all present page-table levels through QMP pmemsave, combines
+write permissions through the hierarchy, and checks every leaf against private
+partitions and the partition table's writer/reader declarations. It also checks
+that all required shared mappings exist without aliases. A stand run reported:
+`50724 leaf mappings on four CPUs checked against partition writers/readers`.
+The audit exposed a metadata issue to fix for the post-takeover check: graph
+changed the leader field but left the partition-table region's writer as time.
+Graph now updates that writer field in the same sealed table transaction.
+
+The post-takeover audit passes after the metadata correction:
+`PASS permissions after takeover: 50724 leaf mappings on four CPUs checked against partition writers/readers`.
+The same run passes m0 10/10 (build/pages-takeover.log); inv2 remains green.

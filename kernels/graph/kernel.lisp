@@ -521,6 +521,7 @@
             (%st (+ +ptable-addr+ (* 8 i)) (%ld (+ +ptable-copy+ (* 8 i)))))
           (%st8 (part k +so-partition-state+) +part-stopped+)
           (%st8 (ptable-field +so-ptable-leader+) +self+)
+          (%st8 (+ +ptable-addr+ +so-ptable-regions+ +so-region-writer+) +self+)
           (%st8 (ptable-field +so-ptable-successor+) k)
           (ptable-seal)
           (say "TAKEOVER kernel=graph peer=" (:str (peer-name k)) " stop cpus=" ncpus)
