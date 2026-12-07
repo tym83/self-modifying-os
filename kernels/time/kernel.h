@@ -120,6 +120,8 @@ void recorder_main(void);
 
 /* ---- boot.c ---- */
 extern struct so_ptable *ptable;
+extern int uefi_boot;
+extern struct so_boot_state boot_state;
 extern u32 lapic_ticks_per_s;
 u16 boot_pm_port(void);
 void ptable_seal(struct so_ptable *pt);

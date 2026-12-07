@@ -3,6 +3,7 @@
  * the image store, and starting the other kernels through the handoff code.
  */
 #include "kernel.h"
+#include "../../shared/machine/virtio-blk.h"
 
 struct so_ptable *ptable = (struct so_ptable *)SO_PTABLE_ADDR;
 u32 lapic_ticks_per_s;
@@ -13,6 +14,10 @@ struct module {
     u64 start, end;
     const char *str;
 };
+
+/* Booted by the UEFI loader (section 8): the disk state it acted on. */
+int uefi_boot;
+struct so_boot_state boot_state;
 
 /* ---- partition table ---- */
 void ptable_seal(struct so_ptable *pt)
@@ -207,6 +212,15 @@ static i32 start_partition(u8 kernel, u32 gen)
     return rc;
 }
 
+static void time_cold_continue(const struct so_bootinfo *bi);
+extern u64 on_stack(void *top, u64 (*fn)(void *), void *arg);
+static u8 cold_cpu_stack[65536] __attribute__((aligned(16)));
+static u64 cold_continue_thunk(void *bi)
+{
+    time_cold_continue(bi);
+    return 0;
+}
+
 void time_cold_main(u32 magic, u64 mbi)
 {
     serial_init((u16)SO_COM_TIME);
@@ -236,6 +250,10 @@ void time_cold_main(u32 magic, u64 mbi)
             for (u64 e = t + 16; e < t + size; e += esz) {
                 u64 base = *(u64 *)e, len = *(u64 *)(e + 8);
                 u32 et = *(u32 *)(e + 16);
+                /* every range the kernels own must be RAM the firmware gave up */
+                if (et != 1 && base < SO_BUILD_BASE + 3 * SO_BUILD_STRIDE && base + len > SO_TRAMP_BASE &&
+                    base >= 0x100000)
+                    kprintf("MEMORY reserved %lx-%lx type=%u\n", base, base + len, et);
                 if (et == 1 && base + len > mem_top && base < 0x100000000ull)
                     mem_top = base + len;
             }
@@ -263,8 +281,13 @@ void time_cold_main(u32 magic, u64 mbi)
     pm_port = (u16) * (const u32 *)((const u8 *)fadt + 76);
     kprintf("time: MADT lapic=%x cpus=%u pmtimer=%x mem_top=%lx modules=%u\n", lapic_addr, napic, pm_port, mem_top,
             nmod);
-    if (napic < 6)
-        panic("need 6 CPUs");
+    /* On the UEFI path the bootstrap CPU is never in a partition (section 8). */
+    unsigned first_cpu = 0;
+    for (unsigned i = 0; i < nmod; i++)
+        if (str_eq_prefix(mods[i].str, "lead "))
+            first_cpu = 1;
+    if (napic < 6 + first_cpu)
+        panic("need 6 CPUs besides the bootstrap CPU");
 
     /* Image store: copy the loader's modules out before anything else is written. */
     struct so_ptable pt;
@@ -273,6 +296,27 @@ void time_cold_main(u32 magic, u64 mbi)
     for (unsigned i = 0; i < nmod; i++) {
         const char *s = mods[i].str;
         u64 len = mods[i].end - mods[i].start;
+        if (str_eq_prefix(s, "lead ")) {
+            if (len < sizeof boot_state)
+                panic("lead module too short");
+            memcpy(&boot_state, (const void *)mods[i].start, sizeof boot_state);
+            uefi_boot = 1;
+            continue;
+        }
+        if (str_eq_prefix(s, "protocol")) {
+            if (next + len > SO_IMAGES_BASE + SO_IMAGES_SIZE)
+                panic("image store full");
+            memcpy((void *)next, (const void *)mods[i].start, len);
+            struct so_image *im = &pt.images[pt.nimage++];
+            im->kernel = (u8)SO_IMAGE_PROTOCOL;
+            im->generation = 1;
+            im->base = next;
+            im->size = len;
+            im->crc = crc32c(0, (const void *)next, len);
+            kprintf("IMAGE protocol base=%lx size=%lu crc=%x\n", next, len, im->crc);
+            next = align_up(next + len, 4096);
+            continue;
+        }
         if (!str_eq_prefix(s, "image "))
             continue;
         s += 6;
@@ -308,8 +352,8 @@ void time_cold_main(u32 magic, u64 mbi)
     memset((void *)SO_SHARED_BASE, 0, SO_SHARED_SIZE);
     pt.magic = SO_PTABLE_MAGIC;
     pt.spec_version = SO_SPEC_VERSION;
-    pt.leader = SO_KERNEL_TIME;
-    pt.successor = SO_KERNEL_GRAPH;
+    pt.leader = uefi_boot ? (u8)boot_state.leader : SO_KERNEL_TIME;
+    pt.successor = uefi_boot ? (u8)boot_state.standby : SO_KERNEL_GRAPH;
     pt.bsp_apic = (u8)ho_lapic_id();
     pt.lapic_base = lapic_addr;
     pt.mem_total = mem_top;
@@ -326,10 +370,12 @@ void time_cold_main(u32 magic, u64 mbi)
             if (k != SO_KERNEL_TIME && pt.images[i].kernel == k)
                 p->state = SO_PART_STOPPED;
         p->ncpus = 2;
-        p->apic_ids[0] = apics[2 * k];
-        p->apic_ids[1] = apics[2 * k + 1];
+        p->apic_ids[0] = apics[first_cpu + 2 * k];
+        p->apic_ids[1] = apics[first_cpu + 2 * k + 1];
         /* letters wake the CPU that drains the rings: the recorder in time, the first CPU elsewhere */
-        p->wake_apic = k == SO_KERNEL_TIME ? apics[1] : apics[2 * k];
+        p->wake_apic = k == SO_KERNEL_TIME ? p->apic_ids[1] : p->apic_ids[0];
+        if (uefi_boot && k != SO_KERNEL_TIME)
+            p->generation = boot_state.generation[k];
         p->generation = k == SO_KERNEL_TIME ? TIME_GENERATION : 0;
         p->boots = k == SO_KERNEL_TIME ? 1 : 0;
         p->base = bases[k];
@@ -337,7 +383,7 @@ void time_cold_main(u32 magic, u64 mbi)
         p->com_port = coms[k];
         p->com_irq = irqs[k];
     }
-    if (pt.parts[0].apic_ids[0] != pt.bsp_apic)
+    if (!uefi_boot && pt.parts[0].apic_ids[0] != pt.bsp_apic)
         panic("time must run on the bootstrap CPU");
     add_region(&pt, SO_REGION_PTABLE, SO_KERNEL_ALL, 7, 0, 0, SO_PTABLE_ADDR, 0x1000);
     for (u8 k = 0; k < 3; k++)
@@ -366,6 +412,36 @@ void time_cold_main(u32 magic, u64 mbi)
     pm->type = SO_DEV_PMTIMER;
     pm->owner = SO_KERNEL_ALL;
     pm->port = pm_port;
+    if (uefi_boot) {
+        /* the ACPI reset register (FADT RESET_REG at 116, RESET_VALUE at 128) */
+        const u8 *f = (const u8 *)fadt;
+        if (fadt->len >= 129 && f[116] == 1) {
+            struct so_device *rd = &pt.devices[pt.ndevice++];
+            rd->type = SO_DEV_RESET;
+            rd->owner = pt.leader;
+            rd->port = (u16) * (const u64 *)(f + 120);
+            rd->mmio = f[128];
+            kprintf("RESET register port=%x value=%x\n", rd->port, (u32)rd->mmio);
+        }
+        /* the lineage disk: owned by the leader, its registers mapped by it alone */
+        int bdf = vblk_find();
+        if (bdf >= 0) {
+            struct vblk v;
+            if (vblk_probe(&v, (u16)bdf))
+                panic("lineage disk without virtio 1.0 capabilities");
+            struct so_device *vd = &pt.devices[pt.ndevice++];
+            vd->type = SO_DEV_VIRTIO_BLK;
+            vd->owner = pt.leader;
+            vd->port = (u16)bdf;
+            vd->mmio = v.region_base;
+            add_region(&pt, SO_REGION_DEVICE, pt.leader, (u8)(1u << pt.leader), 0, 0, v.region_base, v.region_size);
+            kprintf("DISK virtio-blk bdf=%x registers=%lx+%lx owner=%u\n", bdf, v.region_base, v.region_size,
+                    pt.leader);
+        }
+        for (u8 k = 0; k < 3; k++)
+            add_region(&pt, SO_REGION_BUILD, k, (u8)(1u << k), k, k, SO_BUILD_BASE + k * SO_BUILD_STRIDE,
+                       SO_BUILD_STRIDE);
+    }
     /* the partition table page is written by the leader only */
     pt.regions[0].writer = SO_KERNEL_TIME;
     int bad = ptable_check(&pt);
@@ -375,9 +451,33 @@ void time_cold_main(u32 magic, u64 mbi)
     }
     memcpy(ptable, &pt, sizeof pt);
     ptable_seal(ptable);
-    kprintf("PTABLE ok change=%lu leader=time successor=graph regions=%u images=%u\n", ptable->change,
-            ptable->nregion, ptable->nimage);
+    kprintf("PTABLE ok change=%lu leader=%u successor=%u regions=%u images=%u\n", ptable->change,
+            ptable->leader, ptable->successor, ptable->nregion, ptable->nimage);
 
+    if (uefi_boot) {
+        /* start this kernel's own first CPU, then park the bootstrap CPU */
+        ho_lapic_enable();
+        struct so_handoff_req q;
+        fill_req(&q, SO_KERNEL_TIME, TIME_GENERATION, SO_BOOT_COLD);
+        q.flags = SO_HANDOFF_F_NO_COPY;
+        q.entry = (u64)_start;
+        q.ncpus = 1;
+        q.apic_ids[0] = ptable->parts[SELF_ID].apic_ids[0];
+        q.scratch = SO_TIME_BASE + SO_PART_SCRATCH_OFFSET;
+        kprintf("BSP hands time to cpu=%u and parks\n", q.apic_ids[0]);
+        i32 rc = ho_start_partition(&q);
+        if (rc != 1)
+            panic("time's first CPU did not start");
+        for (;;)
+            __asm__ volatile("cli; hlt");
+    }
+    time_cold_continue(0);
+}
+
+/* The rest of the cold boot, on time's first CPU. */
+static void time_cold_continue(const struct so_bootinfo *bi)
+{
+    (void)bi;
     volatile struct so_status *st = (void *)(SO_STATUS_BASE + 0x1000ull * SELF_ID);
     st->magic = SO_STATUS_MAGIC;
     st->kernel = SELF_ID;
@@ -439,6 +539,15 @@ void time_entry(const struct so_bootinfo *bi, u64 slot, u64 apic)
         paging_load();
         ho_lapic_enable();
         recorder_main();
+    }
+    if (bi->reason == SO_BOOT_COLD) {
+        pm_port = 0;
+        for (unsigned i = 0; i < ptable->ndevice; i++)
+            if (ptable->devices[i].type == SO_DEV_PMTIMER)
+                pm_port = ptable->devices[i].port;
+        /* the handoff scratch stack is reused when this CPU starts the
+           recorder, so the cold boot continues on a stack of its own */
+        on_stack(cold_cpu_stack + sizeof cold_cpu_stack, cold_continue_thunk, (void *)bi);
     }
     if (apic == ptable->parts[SELF_ID].apic_ids[0]) {
         serial_init((u16)SO_COM_TIME);

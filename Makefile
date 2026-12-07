@@ -16,6 +16,9 @@ export SOURCE_DATE_EPOCH
 export LC_ALL := C
 export TZ := UTC
 REPRO := -ffile-prefix-map=$(CURDIR)=.
+# the files a kernel's source tree hash covers (tools/tree-hash.py); tests
+# live outside it (invariant 5)
+SOURCE_TREE := Makefile boot kernels shared tools
 
 HO_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fpie -fvisibility=hidden \
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-jump-tables \
@@ -24,7 +27,7 @@ TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
-.PHONY: all check clean
+.PHONY: all check clean m1a-images
 all: $(B)/selfos.iso
 
 check: all
@@ -102,6 +105,25 @@ $(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.c
 	xorriso -as mkisofs --modification-date=$$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y%m%d%H%M%S00) -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
 		-boot-info-table -o $@ $(B)/iso 2>/dev/null
 	$(LIMINE_DIR)/limine bios-install $@ 2>/dev/null
+
+# ---- milestone 1: the UEFI loader and the two disks (shared/spec.md 8, 9)
+# Pinned: clang and lld 18.1.3 of Ubuntu 24.04 (deterministic PE with /Brepro).
+EFI_CC := clang-18 --target=x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone \
+	-fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Werror $(REPRO)
+$(B)/m1a/loader.efi: boot/loader/loader.c boot/loader/efi.h shared/machine/sha256.h $(SPEC_H)
+	mkdir -p $(B)/m1a
+	$(EFI_CC) -c boot/loader/loader.c -o $(B)/m1a/loader.o
+	clang-18 --target=x86_64-unknown-windows -fuse-ld=lld -nostdlib -Wl,-entry:efi_main \
+		-Wl,-subsystem:efi_application -Wl,-Brepro -o $@ $(B)/m1a/loader.o
+$(B)/m1a/boot.img: $(B)/m1a/loader.efi tools/mkdisk.py
+	python3 tools/mkdisk.py boot $@ --loader $<
+# the seed lineage disk: generation 1 of every kernel in slot 0, the GENESIS
+# records carry the source hash of the seed tree
+$(B)/m1a/lineage.img: $(B)/time.elf $(B)/graph-g1.elf $(B)/graphb-g1.elf tools/mkdisk.py tools/lineage.py
+	python3 tools/mkdisk.py lineage $@ --image time=$(B)/time.elf --image graph=$(B)/graph-g1.elf \
+		--image graphb=$(B)/graphb-g1.elf \
+		--source-hash $$(python3 tools/tree-hash.py . $(SOURCE_TREE))
+m1a-images: $(B)/m1a/boot.img $(B)/m1a/lineage.img $(B)/graphb-g2.elf
 
 clean:
 	rm -rf build
