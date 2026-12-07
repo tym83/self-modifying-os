@@ -24,6 +24,17 @@
 (native-bridge wasm-cpu-id wasm-cpu 0)
 (native-bridge wasm-time wasm-clock 0)
 
+(defun wasm-work (operation now)
+  (%sti)
+  (let ((result (%native (%ld (+ +wasm-stacks+ (* 8 (cpu-field +cpu-slot+))))
+                        +wasm-entry+ +wasm-services+ operation now)))
+    (%cli)
+    result))
+
+(defun rule-module-step (module step)
+  (wasm-work 1 (node-d step 0))
+  (list (act-free step) (act-park +p-module+ module)))
+
 (defun wasm-init ()
   (%st +wasm-services+ (%label-addr wasm-pages))
   (%st (+ +wasm-services+ 8) (%label-addr wasm-release))

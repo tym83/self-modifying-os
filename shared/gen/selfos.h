@@ -56,7 +56,13 @@
 #define SO_RING_DATA_SIZE 0x10000ULL
 #define SO_RING_CONS_OFFSET 0x11000ULL
 #define SO_CONTEXT_BASE 0x50100000ULL
-#define SO_CONTEXT_SIZE 0x80000ULL
+#define SO_CONTEXT_SIZE 0x800000ULL
+#define SO_SNAPSHOT_SLOT_SIZE 0x200000ULL
+#define SO_SNAPSHOT_MAGIC 0x3150414E53414D41ULL
+#define SO_SNAPSHOT_CHECKPOINT 0x1ULL
+#define SO_SNAPSHOT_TRANSFER 0x2ULL
+#define SO_SNAPSHOT_DONE 0x3ULL
+#define SO_MODULE_QUEUE 0x10ULL
 #define SO_IMAGES_BASE 0x51000000ULL
 #define SO_IMAGES_SIZE 0x3000000ULL
 #define SO_TRAMP_BASE 0x8000ULL
@@ -124,6 +130,88 @@
 #define SO_HANDOFF_FN_SEND_IPI 0x28ULL
 #define SO_HANDOFF_FN_STOP_CPUS 0x30ULL
 #define SO_HANDOFF_FN_START_PARTITION 0x38ULL
+
+struct so_module_letter {
+    uint32_t peer;
+    uint32_t kind;
+    uint32_t length;
+    uint8_t bytes[4096];
+};
+_Static_assert(sizeof(struct so_module_letter) == 4108, "so_module_letter size");
+_Static_assert(offsetof(struct so_module_letter, peer) == 0, "so_module_letter.peer offset");
+_Static_assert(offsetof(struct so_module_letter, kind) == 4, "so_module_letter.kind offset");
+_Static_assert(offsetof(struct so_module_letter, length) == 8, "so_module_letter.length offset");
+_Static_assert(offsetof(struct so_module_letter, bytes) == 12, "so_module_letter.bytes offset");
+
+struct so_module_request {
+    uint32_t id;
+    uint32_t operation;
+    uint32_t argument;
+};
+_Static_assert(sizeof(struct so_module_request) == 12, "so_module_request size");
+_Static_assert(offsetof(struct so_module_request, id) == 0, "so_module_request.id offset");
+_Static_assert(offsetof(struct so_module_request, operation) == 4, "so_module_request.operation offset");
+_Static_assert(offsetof(struct so_module_request, argument) == 8, "so_module_request.argument offset");
+
+struct so_module_debt {
+    uint64_t now;
+    uint64_t timers[16];
+    uint32_t timer_count;
+    uint32_t request_count;
+    uint32_t in_count;
+    uint32_t out_count;
+    uint32_t more;
+    uint32_t blocked_peer;
+    uint32_t blocked;
+    uint32_t presence_mask;
+    struct so_module_request requests[16];
+    struct so_module_letter incoming[16];
+    struct so_module_letter outgoing[16];
+};
+_Static_assert(sizeof(struct so_module_debt) == 131816, "so_module_debt size");
+_Static_assert(offsetof(struct so_module_debt, now) == 0, "so_module_debt.now offset");
+_Static_assert(offsetof(struct so_module_debt, timers) == 8, "so_module_debt.timers offset");
+_Static_assert(offsetof(struct so_module_debt, timer_count) == 136, "so_module_debt.timer_count offset");
+_Static_assert(offsetof(struct so_module_debt, request_count) == 140, "so_module_debt.request_count offset");
+_Static_assert(offsetof(struct so_module_debt, in_count) == 144, "so_module_debt.in_count offset");
+_Static_assert(offsetof(struct so_module_debt, out_count) == 148, "so_module_debt.out_count offset");
+_Static_assert(offsetof(struct so_module_debt, more) == 152, "so_module_debt.more offset");
+_Static_assert(offsetof(struct so_module_debt, blocked_peer) == 156, "so_module_debt.blocked_peer offset");
+_Static_assert(offsetof(struct so_module_debt, blocked) == 160, "so_module_debt.blocked offset");
+_Static_assert(offsetof(struct so_module_debt, presence_mask) == 164, "so_module_debt.presence_mask offset");
+_Static_assert(offsetof(struct so_module_debt, requests) == 168, "so_module_debt.requests offset");
+_Static_assert(offsetof(struct so_module_debt, incoming) == 360, "so_module_debt.incoming offset");
+_Static_assert(offsetof(struct so_module_debt, outgoing) == 66088, "so_module_debt.outgoing offset");
+
+struct so_snapshot {
+    uint64_t magic;
+    uint64_t sequence;
+    uint64_t run;
+    uint32_t source;
+    uint32_t target;
+    uint32_t steps;
+    uint32_t limit;
+    uint32_t memory_bytes;
+    uint32_t debt_bytes;
+    uint32_t phase;
+    uint32_t launch_mode;
+    uint64_t checksum;
+    uint64_t module_id;
+};
+_Static_assert(sizeof(struct so_snapshot) == 72, "so_snapshot size");
+_Static_assert(offsetof(struct so_snapshot, magic) == 0, "so_snapshot.magic offset");
+_Static_assert(offsetof(struct so_snapshot, sequence) == 8, "so_snapshot.sequence offset");
+_Static_assert(offsetof(struct so_snapshot, run) == 16, "so_snapshot.run offset");
+_Static_assert(offsetof(struct so_snapshot, source) == 24, "so_snapshot.source offset");
+_Static_assert(offsetof(struct so_snapshot, target) == 28, "so_snapshot.target offset");
+_Static_assert(offsetof(struct so_snapshot, steps) == 32, "so_snapshot.steps offset");
+_Static_assert(offsetof(struct so_snapshot, limit) == 36, "so_snapshot.limit offset");
+_Static_assert(offsetof(struct so_snapshot, memory_bytes) == 40, "so_snapshot.memory_bytes offset");
+_Static_assert(offsetof(struct so_snapshot, debt_bytes) == 44, "so_snapshot.debt_bytes offset");
+_Static_assert(offsetof(struct so_snapshot, phase) == 48, "so_snapshot.phase offset");
+_Static_assert(offsetof(struct so_snapshot, launch_mode) == 52, "so_snapshot.launch_mode offset");
+_Static_assert(offsetof(struct so_snapshot, checksum) == 56, "so_snapshot.checksum offset");
+_Static_assert(offsetof(struct so_snapshot, module_id) == 64, "so_snapshot.module_id offset");
 
 struct so_event {
     uint32_t kind;

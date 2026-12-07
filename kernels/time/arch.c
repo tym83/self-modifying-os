@@ -84,9 +84,14 @@ void isr_dispatch(struct frame *f)
     if (f->vec == SO_VEC_SPURIOUS)
         return;
     int s = cpu_slot();
-    if (f->vec == SO_VEC_TIMER)
+    if (f->vec == SO_VEC_TIMER) {
         cpu_ctr[s].timer++;
-    else if (f->vec == SO_VEC_LETTER)
+        /* Liveness remains visible while the executor is inside Wasm/replay. */
+        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0) {
+            volatile struct so_status *status = (void *)SO_STATUS_BASE;
+            status->beat++;
+        }
+    } else if (f->vec == SO_VEC_LETTER)
         cpu_ctr[s].letter_ipi++;
     else if (f->vec == SO_VEC_WAKE)
         cpu_ctr[s].wake_ipi++;

@@ -1,23 +1,14 @@
-/* Engine-independent Amae host state. No pointers occur in transferable debt. */
-#ifndef SELFOS_MODULE_HOST_H
-#define SELFOS_MODULE_HOST_H
+/* Time's journal-driven Amae host. Transferable debt contains no pointers. */
+#ifndef SELFOS_TIME_MODULE_HOST_H
+#define SELFOS_TIME_MODULE_HOST_H
 #include <stdint.h>
 #include <string.h>
-#include "gen/selfos.h"
+#include "../../shared/gen/selfos.h"
 
-#define AMAE_QUEUE 16
-struct amae_letter {
-    uint32_t peer, kind, length;
-    uint8_t bytes[4096];
-};
-struct amae_request { uint32_t id, operation, argument; };
-struct amae_debt {
-    uint64_t now, timers[AMAE_QUEUE];
-    uint32_t timer_count, request_count, in_count, out_count;
-    uint32_t more, blocked_peer;
-    struct amae_request requests[AMAE_QUEUE];
-    struct amae_letter incoming[AMAE_QUEUE], outgoing[AMAE_QUEUE];
-};
+#define AMAE_QUEUE SO_MODULE_QUEUE
+#define amae_letter so_module_letter
+#define amae_request so_module_request
+#define amae_debt so_module_debt
 struct amae_host {
     struct amae_debt debt;
     void *engine;
@@ -42,7 +33,7 @@ static int32_t amae_import(struct amae_host *h, unsigned op,
         if (b != 1 || d > 4096) return -22;
         uint8_t *p = amae_range(h, c, d);
         if (!p) return -14;
-        if (s->out_count == AMAE_QUEUE) { s->blocked_peer = (uint32_t)a; return 0; }
+        if (s->out_count == AMAE_QUEUE) { s->blocked_peer = (uint32_t)a; s->blocked = 1; return 0; }
         struct amae_letter *letter = &s->outgoing[s->out_count++];
         letter->peer = (uint32_t)a; letter->kind = b; letter->length = d;
         memcpy(letter->bytes, p, d);
@@ -115,7 +106,7 @@ static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
             memcpy(event + 16, &body, sizeof body);
             memcpy(event + 28, letter->bytes, letter->length);
             length = (28 + letter->length + 3) & ~3u;
-        } else if (s->blocked_peer && s->out_count < AMAE_QUEUE) {
+        } else if (s->blocked && s->out_count < AMAE_QUEUE) {
             header->kind = SO_EVENT_SPACE;
             memcpy(event + 16, &s->blocked_peer, 4);
             length = 20;
@@ -125,7 +116,7 @@ static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
         } else return 0;
     }
     if (amae_deliver(h, event, length, result)) return -1;
-    if (*result > 1) return -1;
+    if (*result > 1 && *result < SO_AMAE_EXIT_BASE) return -1;
     if (header->kind == SO_EVENT_ANSWER) {
         s->request_count--;
         memmove(s->requests, s->requests + 1, s->request_count * sizeof s->requests[0]);
@@ -134,7 +125,7 @@ static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
     } else if (header->kind == SO_EVENT_LETTER) {
         s->in_count--;
         memmove(s->incoming, s->incoming + 1, s->in_count * sizeof s->incoming[0]);
-    } else if (header->kind == SO_EVENT_SPACE) s->blocked_peer = 0;
+    } else if (header->kind == SO_EVENT_SPACE) s->blocked = 0;
     return 1;
 }
 #endif

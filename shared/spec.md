@@ -53,7 +53,8 @@ otherwise.
 | status page of kernel *k* | `0x50001000 + k*0x1000` | *k* | all |
 | ring *s*→*d*, producer part | see section 2 | *s* | *d* |
 | ring *s*→*d*, consumer page | see section 2 | *d* | *s* |
-| shared context area | `0x50100000`–`0x50180000` | all | all |
+| time snapshot slots | `0x50100000`–`0x50500000` | time | all |
+| graph snapshot slots | `0x50500000`–`0x50900000` | graph | all |
 | image store | `0x51000000`–`0x54000000` | leader at cold boot | all |
 
 Inside every partition the first megabyte is reserved for the handoff
@@ -322,7 +323,44 @@ table itself follows its current leader writer rule. No other page outside
 the partition is writable. Acceptance checks the permissions declared by the
 table, including status, producer/consumer ring pages and context.
 
-## 7. Constants and layouts
+## 7. Module snapshots
+
+The context area contains two alternating 2-MiB snapshot slots per running
+kernel. Its two halves are separate partition-table regions, each with one
+writer. Peers read those regions read-only. A slot begins with `so_snapshot`,
+followed immediately by `so_module_debt`, then all linear-memory bytes. Unused
+slot bytes are not part of the snapshot. `module_id` identifies an exact binary
+in the boot-image registry (FNV-1a-64 of its bytes); an unknown binary is refused
+before restore. Engine pointers, stacks and compiled code never cross.
+`launch_mode` is acceptance orchestration metadata: 0 uninterrupted, 1 planned
+moves, 2 successor exercise.
+
+`sequence` is the publication word. The writer clears it before reusing its
+older slot, copies the complete body, writes the header and checksum, and
+publishes a nonzero increasing sequence with release ordering. Readers acquire
+the sequence before and after copying and reject a changed sequence or bad
+checksum. The other slot remains valid if the writer halts during publication.
+The checksum is FNV-1a-64 over the debt and memory bytes. It detects torn or
+damaged transport; acceptance additionally hashes complete memory on the host.
+
+`phase` is 1 for a checkpoint owned by `source`, 2 for a transfer to `target`,
+and 3 for a completed run. A transfer is published only between steps, after
+which its source executes no further steps. The recipient restores the memory
+size, memory and debt before its next step, without calling `amae_init` on the
+restored state. The successor may claim the last committed checkpoint only
+after stopping the source CPUs through the existing handoff protocol. The
+resumed source observes the newer recipient publication and does not duplicate
+the program. Loss after a halt is bounded by work since the last committed
+checkpoint; a transfer has no such loss.
+
+The debt layout contains no machine pointers. Counts delimit the live prefixes
+of its queues; timers hold absolute event-clock deadlines, requests retain
+their IDs, and letters retain their peer, kind and payload. Completion removes
+debt only after its event step succeeds. The maximum accepted memory quota for
+this transport is the slot size minus its header and debt, rounded down to
+WebAssembly pages; a larger launch is refused before executing the module.
+
+## 8. Constants and layouts
 
 ```selfos-spec
 const SPEC_VERSION = 1
@@ -379,7 +417,13 @@ const RING_DATA_OFFSET = 0x1000
 const RING_DATA_SIZE = 0x10000
 const RING_CONS_OFFSET = 0x11000
 const CONTEXT_BASE = 0x50100000
-const CONTEXT_SIZE = 0x80000
+const CONTEXT_SIZE = 0x800000
+const SNAPSHOT_SLOT_SIZE = 0x200000
+const SNAPSHOT_MAGIC = 0x3150414e53414d41
+const SNAPSHOT_CHECKPOINT = 1
+const SNAPSHOT_TRANSFER = 2
+const SNAPSHOT_DONE = 3
+const MODULE_QUEUE = 16
 const IMAGES_BASE = 0x51000000
 const IMAGES_SIZE = 0x03000000
 
@@ -458,6 +502,51 @@ const HANDOFF_FN_LAPIC_TIMER_COUNT = 0x20
 const HANDOFF_FN_SEND_IPI = 0x28
 const HANDOFF_FN_STOP_CPUS = 0x30
 const HANDOFF_FN_START_PARTITION = 0x38
+
+struct so_module_letter {
+  u32 peer
+  u32 kind
+  u32 length
+  u8[4096] bytes
+}
+
+struct so_module_request {
+  u32 id
+  u32 operation
+  u32 argument
+}
+
+struct so_module_debt {
+  u64 now
+  u64[16] timers
+  u32 timer_count
+  u32 request_count
+  u32 in_count
+  u32 out_count
+  u32 more
+  u32 blocked_peer
+  u32 blocked
+  u32 presence_mask
+  so_module_request[16] requests
+  so_module_letter[16] incoming
+  so_module_letter[16] outgoing
+}
+
+struct so_snapshot {
+  u64 magic
+  u64 sequence
+  u64 run
+  u32 source
+  u32 target
+  u32 steps
+  u32 limit
+  u32 memory_bytes
+  u32 debt_bytes
+  u32 phase
+  u32 launch_mode
+  u64 checksum
+  u64 module_id
+}
 
 struct so_event align 4 {
   u32 kind

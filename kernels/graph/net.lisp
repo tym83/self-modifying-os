@@ -38,6 +38,8 @@
 (defconstant +k-scribble+ 13)
 (defconstant +k-supervisor+ 14)
 (defconstant +k-takeover+ 15)
+(defconstant +k-module+ 16)
+(defconstant +k-module-step+ 17)
 
 ;;; named free ports
 (defconstant +p-clock+ 0)
@@ -45,7 +47,8 @@
 (defconstant +p-inbox+ 4)         ; + peer kernel id
 (defconstant +p-shell+ 7)
 (defconstant +p-supervisor+ 8)
-(defconstant +nports+ 9)
+(defconstant +p-module+ 9)
+(defconstant +nports+ 10)
 
 ;;; ---- agent fields ----
 (defmacro node-addr (n) `(+ +arena+ (* ,n +node-bytes+)))

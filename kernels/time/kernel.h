@@ -61,6 +61,9 @@ void *page_alloc(u32 count);
 int page_free(void *p);
 void pages_check(void);
 void wasm_check(void);
+void wasm_work(unsigned operation, u64 now);
+void wasm_replay_mode(int replay, u32 hears);
+u64 wasm_state_hash(void);
 
 extern const u8 handoff_blob[];
 void ho_lapic_enable(void);
@@ -117,6 +120,7 @@ void recorder_main(void);
 /* ---- boot.c ---- */
 extern struct so_ptable *ptable;
 extern u32 lapic_ticks_per_s;
+u16 boot_pm_port(void);
 void ptable_seal(struct so_ptable *pt);
 int ptable_check(const struct so_ptable *pt);
 const struct so_image *image_find(const struct so_ptable *pt, u8 kernel, u32 gen);

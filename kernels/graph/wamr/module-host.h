@@ -1,0 +1,155 @@
+/* Graph's WAMR platform adapter. One active pair owns an instance per call. */
+#ifndef SELFOS_GRAPH_MODULE_HOST_H
+#define SELFOS_GRAPH_MODULE_HOST_H
+#include "../../../shared/gen/selfos.h"
+#define AMAE_QUEUE SO_MODULE_QUEUE
+#define amae_letter so_module_letter
+#define amae_request so_module_request
+#define amae_debt so_module_debt
+
+struct amae_host {
+    struct amae_debt debt;
+    void *engine;
+    uint8_t *(*memory)(void *, uint32_t *);
+    int (*call)(void *, const char *, unsigned, const uint32_t *, uint32_t *);
+    void (*console)(uint32_t, const uint8_t *, uint32_t);
+};
+
+static uint8_t *amae_range(struct amae_host *host, uint32_t offset, uint32_t length)
+{
+    uint32_t available;
+    uint8_t *base = host->memory(host->engine, &available);
+    if (!base || offset > available || length > available - offset) return NULL;
+    return base + offset;
+}
+
+static int32_t amae_import(struct amae_host *host, unsigned operation,
+                           uint64_t first, uint32_t second, uint32_t third, uint32_t fourth)
+{
+    struct amae_debt *debt = &host->debt;
+    uint8_t *bytes;
+    switch (operation) {
+    case 0:
+        if (second != 1 || fourth > sizeof debt->outgoing[0].bytes) return -22;
+        bytes = amae_range(host, third, fourth);
+        if (!bytes) return -14;
+        if (debt->out_count >= AMAE_QUEUE) {
+            debt->blocked = 1; debt->blocked_peer = (uint32_t)first;
+            return 0;
+        }
+        {
+            struct amae_letter *output = debt->outgoing + debt->out_count;
+            output->peer = (uint32_t)first;
+            output->kind = second;
+            output->length = fourth;
+            memcpy(output->bytes, bytes, fourth);
+            debt->out_count++;
+        }
+        return 1;
+    case 1:
+        for (unsigned n = 0; n < debt->timer_count; n++)
+            if (debt->timers[n] == first) return 0;
+        if (debt->timer_count >= AMAE_QUEUE) return -11;
+        debt->timers[debt->timer_count++] = first;
+        return 0;
+    case 2: case 3: case 4: case 5:
+        if (operation == 3 && !amae_range(host, second, third)) return -14;
+        if (debt->request_count >= AMAE_QUEUE) return -11;
+        for (unsigned n = 0; n < debt->request_count; n++)
+            if (debt->requests[n].id == (uint32_t)first) return -22;
+        debt->requests[debt->request_count].id = (uint32_t)first;
+        debt->requests[debt->request_count].operation = operation;
+        debt->requests[debt->request_count].argument = second;
+        debt->request_count++;
+        return 0;
+    case 6:
+        bytes = amae_range(host, second, third);
+        if (!bytes || first < 1 || first > 3) return -14;
+        host->console((uint32_t)first, bytes, third);
+        return 0;
+    default:
+        return -38;
+    }
+}
+
+static int amae_deliver(struct amae_host *host, const void *bytes, uint32_t length,
+                        uint32_t *code)
+{
+    uint32_t buffer;
+    if (host->call(host->engine, "amae_alloc", 1, &length, &buffer)) return -1;
+    uint8_t *target = amae_range(host, buffer, length);
+    if (!target || buffer % 4) return -1;
+    memcpy(target, bytes, length);
+    uint32_t parameters[] = {buffer, length};
+    if (host->call(host->engine, "amae_step", 2, parameters, code)) return -1;
+    host->debt.more = *code == SO_AMAE_MORE;
+    return 0;
+}
+
+static int amae_poll(struct amae_host *host, uint64_t now, uint32_t *code)
+{
+    struct amae_debt *debt = &host->debt;
+    uint8_t bytes[4140];
+    memset(bytes, 0, sizeof bytes);
+    struct so_event *header = (void *)bytes;
+    header->time_ns = now;
+    debt->now = now;
+    unsigned due = debt->timer_count;
+    for (unsigned n = 0; n < debt->timer_count; n++) {
+        if (debt->timers[n] <= now) { due = n; break; }
+    }
+    unsigned length;
+    if (debt->request_count) {
+        header->kind = SO_EVENT_ANSWER;
+        struct so_event_answer *answer = (void *)(bytes + sizeof *header);
+        answer->request = debt->requests[0].id;
+        answer->length = sizeof(int32_t);
+        int32_t unavailable = -38;
+        memcpy(bytes + sizeof *header + sizeof *answer, &unavailable, sizeof unavailable);
+        length = sizeof *header + sizeof *answer + sizeof unavailable;
+    } else if (due < debt->timer_count) {
+        header->kind = SO_EVENT_TIMER;
+        struct so_event_timer *timer = (void *)(bytes + sizeof *header);
+        timer->deadline_ns = debt->timers[due];
+        length = sizeof *header + sizeof *timer;
+    } else if (debt->in_count) {
+        header->kind = SO_EVENT_LETTER;
+        struct amae_letter *pending = debt->incoming;
+        struct so_event_letter *letter = (void *)(bytes + sizeof *header);
+        letter->sender = pending->peer;
+        letter->kind = pending->kind;
+        letter->length = pending->length;
+        length = sizeof *header + sizeof *letter;
+        memcpy(bytes + length, pending->bytes, pending->length);
+        length = (length + pending->length + 3) & ~3u;
+    } else if (debt->blocked && debt->out_count < AMAE_QUEUE) {
+        header->kind = SO_EVENT_SPACE;
+        struct so_event_space *space = (void *)(bytes + sizeof *header);
+        space->instance = debt->blocked_peer;
+        length = sizeof *header + sizeof *space;
+    } else {
+        if (!debt->more) return 0;
+        header->kind = SO_EVENT_CONTINUE;
+        length = sizeof *header;
+    }
+    if (amae_deliver(host, bytes, length, code)) return -1;
+    if (*code > SO_AMAE_MORE && *code < SO_AMAE_EXIT_BASE) return -1;
+    switch (header->kind) {
+    case SO_EVENT_ANSWER:
+        --debt->request_count;
+        for (unsigned n = 0; n < debt->request_count; n++) debt->requests[n] = debt->requests[n + 1];
+        break;
+    case SO_EVENT_TIMER:
+        debt->timers[due] = debt->timers[--debt->timer_count];
+        break;
+    case SO_EVENT_LETTER:
+        --debt->in_count;
+        for (unsigned n = 0; n < debt->in_count; n++) debt->incoming[n] = debt->incoming[n + 1];
+        break;
+    case SO_EVENT_SPACE:
+        debt->blocked = 0;
+        break;
+    }
+    return 1;
+}
+#endif

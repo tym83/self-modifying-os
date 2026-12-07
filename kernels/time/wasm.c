@@ -1,11 +1,13 @@
 /* wasm3 runs on a private native stack; linear memory uses pages.c via libc. */
 #include "kernel.h"
+#include "wasm-config.h"
 #include "wasm3.h"
+#include "m3_env.h"
 #include "wasm_cases.h"
-#include "../../shared/module-host.h"
+#include "module-host.h"
 #include "../../shared/wasm/abi-fixture.h"
 
-struct time_module { IM3Runtime runtime; IM3Module module; };
+struct time_module { IM3Runtime runtime; IM3Module module; IM3Environment environment; };
 static struct amae_host host;
 static uint8_t *host_memory(void *engine, uint32_t *size)
 {
@@ -45,23 +47,108 @@ static const void *host_import(IM3Runtime runtime, IM3ImportContext ctx,
     for (unsigned i = 0; i < counts[op]; i++)
         a[i] = op == 1 ? args[i] : (uint32_t)args[i];
     int32_t result = amae_import(h, op, a[0], a[1], a[2], a[3]);
-    kprintf("ABI time import %u %lu %lu %lu %lu %d\n", op, a[0], a[1], a[2], a[3], result);
+    if (h == &host)
+        kprintf("ABI time import %u %lu %lu %lu %lu %d\n", op, a[0], a[1], a[2], a[3], result);
     if (op != 6) *(int32_t *)sp = result;
     return 0;
 }
 static M3Result host_bind(IM3Module module)
 {
+    if (module->numFuncImports != 7 || module->numExports != 4)
+        return "invalid Amae import/export contract";
+    uint32_t memory_index;
+    if (m3_FindExportedMemory(module, "memory", &memory_index) || memory_index != 0)
+        return "missing Amae memory export";
     const char *names[] = {"letter_send", "timer_set", "lineage_read", "lineage_write", "slot_stop", "slot_start", "console"};
     const char *types[] = {"i(iiii)", "i(I)", "i(ii)", "i(iii)", "i(ii)", "i(iii)", "v(iii)"};
     for (unsigned i = 0; i < 7; i++) {
         M3Result error = m3_LinkRawFunctionEx(module, "amae", names[i], types[i], host_import, (void *)(uintptr_t)i);
         if (error) return error;
     }
+    const char *exports[] = {"amae_init", "amae_alloc", "amae_step"};
+    for (unsigned i = 0; i < 3; i++) {
+        IM3Function fn;
+        M3Result error = m3_FindFunction(&fn, module->runtime, exports[i]);
+        if (error) return error;
+        if (m3_GetArgCount(fn) != i || m3_GetRetCount(fn) != 1 || m3_GetRetType(fn, 0) != c_m3Type_i32)
+            return "invalid Amae export signature";
+        for (unsigned j = 0; j < i; j++)
+            if (m3_GetArgType(fn, j) != c_m3Type_i32) return "invalid Amae export parameter";
+    }
     return 0;
 }
 
 extern const u8 wasm_probe[], wasm_probe_end[];
 extern u64 on_stack(void *top, u64 (*fn)(void *), void *arg);
+
+static struct time_module live_module;
+static int module_replay;
+static u32 module_hears;
+static void module_console(uint32_t stream, const uint8_t *p, uint32_t n)
+{
+    if (module_replay) return;
+    kprintf("MODULE console stream=%u bytes=", stream);
+    for (uint32_t i = 0; i < n; i++) kprintf("%02x", (u32)p[i]);
+    kprintf("\n");
+}
+static void job_close(struct amae_host *h)
+{
+    if (!h->engine) return;
+    struct time_module *m = h->engine;
+    m3_FreeRuntime(m->runtime); m3_FreeEnvironment(m->environment);
+    memset(m, 0, sizeof *m); h->engine = 0;
+}
+static int job_open(struct amae_host *h, unsigned limit, const uint8_t *bytes, uint32_t length)
+{
+    struct time_module *m = &live_module;
+    memset(m, 0, sizeof *m);
+    h->engine = m; h->memory = host_memory; h->call = host_call; h->console = module_console;
+    m->environment = m3_NewEnvironment();
+    m->runtime = m->environment ? m3_NewRuntime(m->environment, 262144, h) : 0;
+    if (!m->runtime) return -1;
+    M3Result error = m3_SetResourceLimit(m->runtime, c_m3Limit_MemoryBytes, (u64)limit * 65536);
+    if (!error) error = m3_ParseModule(m->environment, &m->module, bytes, length);
+    if (!error) error = m3_LoadModule(m->runtime, m->module);
+    if (!error) error = host_bind(m->module);
+    if (!error) error = m3_CompileModule(m->module);
+    if (error) { kprintf("MODULE time load %s\n", error); return -1; }
+    return 0;
+}
+static int job_resize(struct amae_host *h, uint32_t size)
+{
+    struct time_module *m = h->engine;
+    return ResizeMemory(m->runtime, m->module->memories[0], size / 65536) ? -1 : 0;
+}
+#define JOB_KERNEL 0u
+#define JOB_FATAL panic
+#define JOB_REPORT kprintf
+#define JOB_REPLAY module_replay
+#include "../../shared/wasm/module-job.h"
+static void *module_stack;
+struct module_operation { unsigned op; u64 now; };
+static u64 module_on_stack(void *data)
+{
+    struct module_operation *request = data;
+    return job_work(request->op, request->now);
+}
+void wasm_work(unsigned op, u64 now)
+{
+    struct module_operation request = {op, now};
+    irq_on();
+    u64 result = on_stack((u8 *)module_stack + 512 * 4096, module_on_stack, &request);
+    irq_off();
+    if (result)
+        kprintf("MODULE time operation=%u busy\n", op);
+}
+void wasm_replay_mode(int replay, u32 hears) { module_replay = replay; module_hears = hears; }
+u64 wasm_state_hash(void)
+{
+    struct module_operation request = {6, 0};
+    irq_on();
+    u64 result = on_stack((u8 *)module_stack + 512 * 4096, module_on_stack, &request);
+    irq_off();
+    return result;
+}
 
 static u64 probe(void *unused)
 {
@@ -95,7 +182,7 @@ static u64 probe(void *unused)
             error = m3_LoadModule(runtime, module);
             if (error) m3_FreeModule(module);
         }
-        struct time_module engine = {runtime, module};
+        struct time_module engine = {runtime, module, env};
         host.engine = &engine; host.memory = host_memory;
         host.call = host_call; host.console = host_console;
         if (!error && c->mode == 2) error = host_bind(module);
@@ -127,6 +214,8 @@ void wasm_check(void)
 {
     void *stack = page_alloc(512);
     if (!stack) panic("wasm native stack allocation");
+    irq_on();
     (void)on_stack((u8 *)stack + 512 * 4096, probe, 0);
-    if (page_free(stack)) panic("wasm native stack release");
+    irq_off();
+    module_stack = stack;
 }

@@ -29,12 +29,17 @@
   (:xor :rax :rax) (:mov-to-seg 4 :rax) (:mov-to-seg 5 :rax)
   (:sub :r15 8) (:mov :rax 7) (:ret))
 
-;;; Timer and IPI interrupts only count; the main loop turns counts into agents.
+;;; Interrupts count inputs; the timer also publishes liveness during module calls.
 (defmacro define-counter-isr (name counter)
   `(defasm ,name 0
      (:push :rax) (:push :rcx) (:push :rdx) (:push :rsi) (:push :rdi)
      (:push :r8) (:push :r9) (:push :r10) (:push :r11)
      (:mov :rax ,counter) (:lock-inc (:mem :rax 0))
+     ,@(when (eq name 'isr-timer)
+         `((:mov :rax (:mem :rax 0)) (:xor :rdx :rdx) (:mov :rcx +tick-hz+) (:idiv :rcx)
+           (:cmp :rdx 0) (:jcc :ne "isr-timer.beat-done")
+           (:mov :rax ,(+ +status-base+ (* +kernel-graph+ 4096) +so-status-beat+))
+           (:lock-inc (:mem :rax 0)) (:label "isr-timer.beat-done")))
      (:mov-label :rax (:handoff . +handoff-fn-lapic-eoi+)) (:call-reg :rax)
      (:pop :r11) (:pop :r10) (:pop :r9) (:pop :r8)
      (:pop :rdi) (:pop :rsi) (:pop :rdx) (:pop :rcx) (:pop :rax)
