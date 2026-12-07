@@ -3,7 +3,7 @@ kernel's C side writes the local APIC's ICR directly (invariant 2).
 
 --- a/kernels/graph/wamr/entry.c
 +++ b/kernels/graph/wamr/entry.c
-@@ -533,6 +533,8 @@
+@@ -526,6 +526,8 @@
      case 20: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_FREE; return 0;
      case 21: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_QUEUED; return 0;
      case 22: if (mach_available) (void)owner_take_lead((unsigned)argument); return 0;

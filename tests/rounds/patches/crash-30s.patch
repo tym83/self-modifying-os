@@ -3,12 +3,28 @@ boot, so the kernel falls silent on both paths.
 
 --- a/kernels/graph/kernel.lisp
 +++ b/kernels/graph/kernel.lisp
-@@ -678,6 +678,8 @@
+@@ -14,6 +14,7 @@
+ (defconstant +corrupt-words+ (+ +shared-state+ 576)) ; per peer: corruptions detected
+ (defconstant +notice-words+ (+ +shared-state+ 640)) ; per peer: space notices acted on
+ (defconstant +taken-word+ (+ +shared-state+ 512))   ; takeovers done
++(defconstant +gen-start-word+ (+ +shared-state+ 768)) ; the tick this generation booted at
+ (defconstant +send-kick+ 0)
+ ;; a letter of the protocol module or the machinery, prepared on the C side
+ (defconstant +send-machine+ 100)
+@@ -678,6 +679,8 @@
                      (setq did t)
                      (setq n (+ n 1)))))))
          (when (= slot 0) (log-drain))
-+        (when (and (= slot 0) (>= (%ld +ticks-word+) (* 30 +tick-hz+)))
++        (when (and (= slot 0) (>= (- (%ld +ticks-word+) (%ld +gen-start-word+)) (* 30 +tick-hz+)))
 +          (fatal "planted crash 30 s after boot"))
          (unless did
            (%st (+ +idle-words+ (* 8 slot)) 1)
            (when (queue-empty) (%wait-irq))
+@@ -765,6 +768,7 @@
+   (let ((tps (lapic-calibrate)))
+     (say "TIMER kernel=graph lapic_ticks_per_s=" tps)
+     (%handoff +handoff-fn-lapic-timer+ +vec-timer+ (truncate tps +tick-hz+) 1))
++  (%st +gen-start-word+ (%ld +ticks-word+))
+   (wasm-work 16 (* (%ld +ticks-word+) 100000000))
+   (log-drain)
+   (%st (%label-addr "release.word") 1))
