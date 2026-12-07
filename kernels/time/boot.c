@@ -549,18 +549,22 @@ void boot_start_others(void)
     kprintf("START kernel=time cpu=%u role=recorder rc=%d\n", q.apic_ids[0], rc);
     if (rc != 1)
         panic("recorder CPU did not start");
-    start_partition(SO_KERNEL_GRAPH, 1);
-    /* the third partition runs the interim graph-b when the loader gave its
-       image (spec section 13), otherwise it stays empty */
-    const struct so_image *third = 0;
-    for (unsigned i = 0; i < ptable->nimage; i++)
-        if (ptable->images[i].kernel == SO_KERNEL_TABLE && (!third || ptable->images[i].generation < third->generation))
-            third = &ptable->images[i];
-    if (third)
-        start_partition(SO_KERNEL_TABLE, third->generation);
-    else
-        kprintf("EMPTY kernel=table cpus=%u,%u reserved for the third kernel\n",
-                ptable->parts[SO_KERNEL_TABLE].apic_ids[0], ptable->parts[SO_KERNEL_TABLE].apic_ids[1]);
+    /* each kernel starts with its lowest loaded generation: the ISO carries
+       graph's generations 1 and 2 (the second for the restart test), the
+       UEFI loader exactly the generation the slot cells select. The third
+       partition runs the interim graph-b when an image for it was loaded
+       (spec section 13), otherwise it stays empty. */
+    for (u8 k = SO_KERNEL_GRAPH; k <= SO_KERNEL_TABLE; k++) {
+        const struct so_image *first = 0;
+        for (unsigned i = 0; i < ptable->nimage; i++)
+            if (ptable->images[i].kernel == k && (!first || ptable->images[i].generation < first->generation))
+                first = &ptable->images[i];
+        if (first)
+            start_partition(k, first->generation);
+        else if (k == SO_KERNEL_TABLE)
+            kprintf("EMPTY kernel=table cpus=%u,%u reserved for the third kernel\n",
+                    ptable->parts[SO_KERNEL_TABLE].apic_ids[0], ptable->parts[SO_KERNEL_TABLE].apic_ids[1]);
+    }
 }
 
 static volatile u32 recorder_go;

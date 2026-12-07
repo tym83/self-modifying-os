@@ -416,7 +416,7 @@ def scenario_rollback(name, fixture, label):
         # the hang starts at graph's last heartbeat line before the failure
         # (crash) or at the masked spin (maskspin)
         hang = [t for t, l in m.com[2].items if t_fail and t <= t_fail and
-                (l.startswith("HB kernel=graph ") if not spin else l.startswith("MASKSPIN"))]
+                (l.startswith("HB kernel=graph ") if not spin else "MASKSPIN kernel=graph" in l)]
         t_hang = hang[-1] if hang else None
         gaps = {k: heartbeat_gap(m.com[n], k, t_fail - 20, t_back + 5) if t_fail and t_back else (None, 0)
                 for n, k in ((1, "time"), (3, "graph-b"))}
@@ -436,7 +436,7 @@ def scenario_rollback(name, fixture, label):
               + f"); rollback record PROBATION gen=1; slot_start(graph, 1) through INIT status "
               f"{rb and rb.group(1)}; graph back at gen 1 {t_back - t_hang:.1f} s after the hang began and "
               f"{t_back - t_fail:.1f} s after the failure was decided, by the stand's clock"
-              if within else f"rollback timing missing: fail={fail} boot={b1}")
+              if t_hang and t_back and t_fail else f"rollback timing missing: hang={t_hang} fail={t_fail} back={t_back}")
     detail += " | " + ", ".join(f"{k} longest heartbeat pause {g[0] and round(g[0], 2)} s ({g[1]} beats)"
                                 for k, g in gaps.items())
     detail += f" | QMP: graph partition holds graph-g1: {img[0]} | slot cell graph active={cells[1]['active']}"
