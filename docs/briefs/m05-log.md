@@ -352,3 +352,41 @@ including inv2 on all images with the engine code present. `nice tests/m0.sh`
 passed 10/10, with replay hash
 30620ec09e8d6d595574be81fa12991ea8fa92c19180e1032e22d8c28c3c0a06.
 Evidence: build/embedded-m0.log, build/probe-build.log and serial probe logs.
+
+## Native conformance and host request debt
+
+Embedded all 34 original modules as 93 independent execution/load cases. The
+boot image contains inputs, never expected return values; kernel-results.py
+compares serial observations to expected.json on the stand. Native validators
+now reject sign extension, saturating conversions, multi-value block/function
+types and tail calls. The auditable build-copy adaptations fail closed when
+source anchors change; pinned dependency checkouts remain unchanged.
+
+The original ABI module binds seven native imports in each engine. A common
+host implementation stores timers, bounded incoming/outgoing letter queues and
+asynchronous request debt separately from the engine. Its polling operation
+allocates and delivers one event per call. The ABI fixture observes the actual
+request/answer path, continuation results, console bytes and queued letter.
+This block does not yet establish transport or migration of that host debt.
+
+Stand commands: `nice make -j4 check`; QEMU pc/TCG, six CPUs, 2 GiB;
+`python3 shared/wasm/kernel-results.py time build/conf-time.log` and the graph
+counterpart. Verbatim results:
+```
+PASS conformance time: 93 cases, 0 failures
+PASS conformance graph: 93 cases, 0 failures
+```
+All 37 f64 cases agree bit-for-bit between the native engines; NaNs are tested
+only through is-NaN. inv2 passes all three images. Evidence: build/conf-time.log,
+build/conf-graph.log, build/abi-native-build.log. An initial ABI trace exposed
+unspecified high halves of wasm3 i32 argument slots; decoding now explicitly
+uses their low 32 bits, while the timer retains all 64 bits.
+
+With native conformance enabled, `nice tests/m0.sh` also passed 10/10
+(build/conformance-m0.log). Replay/published hash:
+4830e100a161212dcf52898a77a4d9a4af5b653951a2730fb2b2a2e8c51061f9.
+
+Native memory-grow cases now run their unmodified binaries: wasm3's resource
+limit and WAMR's InstantiationArgs.max_memory_pages enforce the supplied quota.
+After removing build-time maximum rewriting, both native suites still pass
+93/93; `nice make -j4 check` remains green (build/quota-build.log).

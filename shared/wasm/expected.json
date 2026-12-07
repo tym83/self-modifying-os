@@ -622,6 +622,21 @@
         }
       ],
       "abi": {
+        "native_records": [
+          "import 1 4294967297 0 0 0 0",
+          "import 2 1 7 0 0 0",
+          "import 3 2 4096 4 0 0",
+          "import 4 3 2 0 0 0",
+          "import 5 4 2 7 0 0",
+          "init 0",
+          "answer 1 0", "answer 2 0", "answer 3 0", "answer 4 0",
+          "continue 1", "continue 0",
+          "console 1 5 68656c6c6f",
+          "import 6 1 92 5 0 0",
+          "import 0 7 1 92 5 1",
+          "letter 0", "debt 1 4294967297 0 1",
+          "send 7 1 5 68656c6c6f", "state 30 2"
+        ],
         "exports": {
           "memory": "memory",
           "amae_init": "()->i32",

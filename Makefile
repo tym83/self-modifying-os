@@ -43,9 +43,13 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 # ---- time (C)
 TIME_C := $(wildcard kernels/time/*.c)
 TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
-$(B)/time/wasm.o: TIME_CFLAGS += -Ideps/wasm3/source
+$(B)/time/wasm.o: TIME_CFLAGS += -Ideps/wasm3/source -Ibuild -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+$(B)/time/wasm.o: Makefile
+$(B)/time/wasm.o: $(B)/wasm_cases.h shared/module-host.h shared/wasm/abi-fixture.h
+$(B)/wasm_cases.h: tools/pack-wasm.py shared/wasm/runner.py shared/wasm/expected.json $(wildcard shared/wasm/modules/*.wat)
+	WAT2WASM=$(CURDIR)/deps/wabt-1.0.36/bin/wat2wasm WASM_VALIDATE=$(CURDIR)/deps/wabt-1.0.36/bin/wasm-validate python3 tools/pack-wasm.py
 $(B)/time/wasm_lib.o: TIME_CFLAGS := $(filter-out -mgeneral-regs-only,$(TIME_CFLAGS))
-$(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh
+$(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh tools/restrict-wasm.py
 	nice sh tools/build-wasm-freestanding.sh
 $(B)/wasm-probe.wasm: shared/wasm/modules/bulk-init-drop.wat
 	deps/wabt-1.0.36/bin/wat2wasm $< -o $@
@@ -63,7 +67,7 @@ $(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a
 LISPC := $(wildcard tools/lispc/*.lisp)
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
 	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp kernels/graph/wasm.lisp
-$(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*)
+$(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*) $(B)/wasm_cases.h tools/restrict-wasm.py shared/module-host.h shared/wasm/abi-fixture.h
 	nice cmake -S kernels/graph/wamr -B $(B)/graph-wamr
 	nice cmake --build $(B)/graph-wamr -j4
 $(B)/graph-handoff.o: $(B)/handoff.bin
