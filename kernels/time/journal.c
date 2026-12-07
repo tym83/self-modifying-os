@@ -14,7 +14,12 @@
 #define J_MAGIC 0x4C4E524A
 #define JHDR_MAGIC 0x4C414E524E4A4C45ull
 
-enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC };
+enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC, J_WORK, J_RESULT };
+
+struct work {
+    u64 id, input, result;
+    u32 cpu, pad;
+};
 
 struct jhdr {
     u64 magic;
@@ -73,6 +78,8 @@ struct state {
     u32 line_len, graph_gen, graph_restarts, halts, hears, cmd, cmd_arg, pad;
     u8 line[64];
     struct peer_state peer[3];
+    struct work pending;
+    u64 work_count[2], work_hash;
 };
 
 enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT };
@@ -83,6 +90,28 @@ static volatile struct so_status *self_status = (void *)(SO_STATUS_BASE + 0x1000
 static struct ring out_ring[3], in_ring[3];
 static volatile u32 halt_req, halt_ack;
 static volatile u64 recorder_tick_base;
+/* Only the recorder publishes dispatch/completion entries. CPU 0 returns its
+   completed work through this release/acquire mailbox, never into the journal. */
+static struct work dispatch, completed;
+static volatile u32 completion_ready;
+static u64 work_sequence;
+static int work_inflight;
+
+static u64 work_value(u64 input)
+{
+    u64 x = input;
+    for (unsigned i = 0; i < 4096; i++) x = (x ^ (x >> 17)) * 0x9e3779b97f4a7c15ull + i;
+    return x;
+}
+
+static void execute_work(const struct work *w)
+{
+    completed = *w;
+    completed.cpu = (u32)cpu_slot();
+    if (completed.cpu != w->cpu) panic("work dispatched to wrong CPU");
+    completed.result = work_value(w->input);
+    __atomic_store_n(&completion_ready, 1, __ATOMIC_RELEASE);
+}
 
 static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "table" : "?"; }
 static unsigned third(unsigned a, unsigned b) { return 3 - a - b; }
@@ -147,6 +176,20 @@ static void fold(const struct jentry *e)
     st.lt = e->lt;
     st.cmd = CMD_NONE;
     switch (e->type) {
+    case J_WORK:
+        if (st.pending.id) panic("overlapping journal work");
+        memcpy(&st.pending, e->payload, sizeof st.pending);
+        break;
+    case J_RESULT: {
+        const struct work *w = (const void *)e->payload;
+        if (w->id != st.pending.id || w->input != st.pending.input ||
+            w->cpu != st.pending.cpu || w->cpu > 1 || w->result != work_value(w->input))
+            panic("journal work result mismatch");
+        st.work_count[w->cpu]++;
+        st.work_hash = (st.work_hash * 0x100000001b3ull) ^ w->result ^ w->id ^ w->cpu;
+        memset(&st.pending, 0, sizeof st.pending);
+        break;
+    }
     case J_TICK: {
         const struct j_tick *t = (const void *)e->payload;
         st.ticks = t->tick;
@@ -330,6 +373,17 @@ static void do_halt(void)
 static void effects(const struct jentry *e)
 {
     switch (e->type) {
+    case J_WORK: {
+        const struct work *w = (const void *)e->payload;
+        if (w->cpu == 0) execute_work(w);
+        break;
+    }
+    case J_RESULT: {
+        const struct work *w = (const void *)e->payload;
+        kprintf("WORK kernel=time id=%lu cpu=%u result=%lx count0=%lu count1=%lu hash=%lx\n",
+                w->id, w->cpu, w->result, st.work_count[0], st.work_count[1], st.work_hash);
+        break;
+    }
     case J_TICK:
         effects_tick();
         break;
@@ -440,6 +494,26 @@ void executor_main(const struct so_bootinfo *bi, int cold)
             ring_sender_init(&out_ring[k]);
         self_status->state = SO_STATE_RUNNING;
     }
+    /* Recover a dispatch whose completion was not committed before the halt.
+       Inspect the entire committed tail, including entries past the published
+       hash, to avoid issuing a completion twice. Effects for unconsumed CPU-0
+       dispatches will run in the normal loop below. */
+    work_inflight = 0;
+    work_sequence = 0;
+    completion_ready = 0;
+    u64 scan_off = 0, dispatch_index = 0;
+    for (u64 i = 0; i < JHDR->count; i++) {
+        const struct jentry *e = entry_at(scan_off);
+        if (e->type == J_WORK) {
+            memcpy(&dispatch, e->payload, sizeof dispatch);
+            work_sequence = dispatch.id;
+            dispatch_index = i + 1;
+            work_inflight = 1;
+        } else if (e->type == J_RESULT) work_inflight = 0;
+        scan_off += align8(sizeof *e + e->len);
+    }
+    if (work_inflight && dispatch.cpu == 0 && dispatch_index <= st.entries)
+        execute_work(&dispatch);
     recorder_tick_base = st.ticks;
     rec_lt = st.lt;
     boot_release_recorder();
@@ -484,6 +558,8 @@ void recorder_main(void)
     u64 seen_timer = ctr->timer, seen_letter = ctr->letter_ipi, seen_wake = ctr->wake_ipi;
     u32 exec_apic = ptable->parts[SO_KERNEL_TIME].apic_ids[0];
     ho_lapic_timer(SO_VEC_TIMER, tps / SO_TICK_HZ, 1);
+    if (work_inflight && dispatch.cpu == 1) execute_work(&dispatch);
+    u64 work_tick = tick / SO_TICK_HZ;
     for (;;) {
         irq_off();
         int appended = 0;
@@ -548,6 +624,23 @@ void recorder_main(void)
             }
             if (consumed && ring_space_notice(r))
                 ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
+        }
+        if (work_inflight && __atomic_load_n(&completion_ready, __ATOMIC_ACQUIRE)) {
+            j_append(J_RESULT, &completed, sizeof completed);
+            completion_ready = 0;
+            work_inflight = 0;
+            appended = 1;
+        }
+        if (!work_inflight && tick / SO_TICK_HZ != work_tick) {
+            work_tick = tick / SO_TICK_HZ;
+            work_sequence++;
+            dispatch = (struct work){work_sequence, tick, 0, (u32)(work_sequence & 1), 0};
+            j_append(J_WORK, &dispatch, sizeof dispatch);
+            work_inflight = 1;
+            /* Execute from the committed dispatch, with completion itself
+               becoming another journal entry on the next recorder iteration. */
+            if (dispatch.cpu == 1) execute_work(&dispatch);
+            appended = 1;
         }
         if (appended)
             ho_send_ipi(exec_apic, SO_VEC_WAKE);

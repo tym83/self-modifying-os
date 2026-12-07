@@ -412,6 +412,7 @@ void time_entry(const struct so_bootinfo *bi, u64 slot, u64 apic)
     (void)slot;
     ptable = (struct so_ptable *)bi->ptable;
     if (bi->reason == SO_BOOT_OWN_AP) {
+        while (!READ_ONCE(recorder_go)) cpu_relax();
         arch_cpu_init();
         paging_load();
         ho_lapic_enable();

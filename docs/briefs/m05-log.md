@@ -302,3 +302,17 @@ with existing arithmetic primitives. `nice make -j4 check` then passed and
 `nice tests/m0.sh` again reported `m0: 10/10 checks passed`, including replay
 hash 4bf2df9e48c76c04ec429f22068c8ac15c270ea67d39823f310d319e9e70169b.
 Stand evidence: build/pages-build.log and build/pages-m0.log.
+
+## Journalled work on both time CPUs
+
+Added dispatch and completion journal records with work ID, input, CPU and
+result. CPU 0 executes its journalled assignments and returns completion through
+a release/acquire mailbox; the recorder/AP executes CPU 1 assignments and is
+the sole journal writer. Replay recomputes and verifies results, and includes
+work counts and ordered results in the published hash. Recovery scans committed
+records to rerun an unfinished dispatch without duplicating committed results.
+The cold AP now waits for recorder release, matching the restart path.
+`nice make -j4 check` and `nice tests/m0.sh` passed on the stand (10/10).
+Replay with AP work included matched
+`e59694eaeee91e3ce6d7fd16e268c3fe552fdae2d9f236ebded9122c36223959`.
+Evidence: build/work-build.log and build/work-m0.log on the stand.
