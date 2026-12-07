@@ -1,0 +1,14 @@
+A planted crash: the first CPU of the graph kernel stops 30 seconds after
+boot, so the kernel falls silent on both paths.
+
+--- a/kernels/graph/kernel.lisp
++++ b/kernels/graph/kernel.lisp
+@@ -678,6 +678,8 @@
+                     (setq did t)
+                     (setq n (+ n 1)))))))
+         (when (= slot 0) (log-drain))
++        (when (and (= slot 0) (>= (%ld +ticks-word+) (* 30 +tick-hz+)))
++          (fatal "planted crash 30 s after boot"))
+         (unless did
+           (%st (+ +idle-words+ (* 8 slot)) 1)
+           (when (queue-empty) (%wait-irq))

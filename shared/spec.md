@@ -463,6 +463,17 @@ partition get two each, in MADT order), starts its own first CPU with
 interrupts off. The leader and successor named by the lead cell become
 `leader` and `successor` of the table; the leader owns the lineage disk.
 
+The stand runs this configuration as `qemu-system-x86_64 -machine pc -m 2G
+-smp 7` with OVMF (`OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`, and
+`-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0` so that every PCI BAR lies
+below 4 GiB), the boot disk on IDE and the lineage disk as
+`virtio-blk-pci,disable-legacy=on`. Seven CPUs give the parked bootstrap CPU
+plus two per partition. Guest RAM is a shared `memory-backend-file` when the
+build service of section 11 runs. The loader copies the ELF segments of time
+only after `ExitBootServices`, because the firmware keeps boot-services data
+in the range time is linked at; before exiting it checks that every target
+range is free memory in the UEFI map once boot services are gone.
+
 ## 9. The lineage disk
 
 The lineage disk is a virtio-blk device (virtio 1.0, modern PCI transport
@@ -471,7 +482,11 @@ leader, drives it; every other kernel reaches it through machine requests
 (section 10). A new owner resets the device before it sets up its own queue,
 so no request of a previous owner can complete into memory it no longer owns.
 The owner uses one virtqueue (queue 0) and polls the used ring; a write is
-followed by a `VIRTIO_BLK_T_FLUSH` before it counts as done.
+followed by a `VIRTIO_BLK_T_FLUSH` before it counts as done. The device's
+`DEVICE` region (BAR memory, mapped uncached) is listed with every kernel as
+reader, because ownership moves with the lead; only the current owner maps it
+writable and touches it. A standby that takes over the machine opens the disk
+as its new owner, verifies the chain and appends a `LEAD` record.
 
 | Sectors | Content |
 |---|---|
@@ -528,7 +543,7 @@ alone (Amae review requirement 3). Record kinds and the owner's rules:
 | `CHECK` | kernel machinery on a protocol request | the round is open; the writer is its witness; `decision` 1 pass, 2 reject |
 | `DECISION` | protocol | the round is open; `round`, target, author and witness match it; the writer is its author or witness; for `accept`, `generation == sum_generation[target] + 1`, and the round already holds an author `BUILD` and a witness `BUILD` with this record's source and image hashes and a passing witness `CHECK` of that image |
 | `PROBATION` | protocol, or the owner after boot | `decision` 1 (passed): `generation == sum_generation[kernel]`; 2 (rolled back): `generation` is a generation of `kernel` that a `GENESIS` or accepted `DECISION` record names |
-| `LEAD` | kernel machinery on a lead change | leader and standby are different kernels |
+| `LEAD` | kernel machinery on a lead change (`author` is the new leader, `witness` the new standby) | leader and standby are different kernels |
 
 Accepting a new generation therefore takes two different unchanged kernels,
 while restoring an accepted one (`PROBATION` rolled back) takes one (Amae
@@ -574,7 +589,11 @@ request as a `TYPE_MACHINE_REQ` letter (`so_machine_header` followed by the
 request bytes) to the owner and turns the owner's `TYPE_MACHINE_ANS` letter
 (the same header followed by the answer bytes) into the answer event. The time
 kernel journals both letters like any other input, so replay reproduces every
-answer the module saw. `lineage_write` with a `BUILD` or `CHECK` record is
+answer the module saw; when time itself is the owner, its machinery's answer
+is journalled as a `J_ANSWER` entry before the module sees it. Graph runs the
+machinery in its C side, called from Lisp through `wasm-work` operations
+16..22 (open, tick, take an outgoing letter, deliver a letter, sent,
+requeue, take the lead). `lineage_write` with a `BUILD` or `CHECK` record is
 carried out by the requesting kernel itself through its own build mailbox
 (section 11); the kernel then appends the completed record through the owner.
 
@@ -648,7 +667,12 @@ at milestone 1. The service stores every tree and image by hash; a `CHECK`
 runs the invariant checker (`tools/checker/`, its own hash in `tool_hash`) on
 the candidate against the tree it was derived from, and on every entry of the
 regression corpus, which lives outside the candidate (`tests/corpus/` plus
-every candidate the checker rejected before).
+every candidate the checker rejected before). The checker always runs from the
+seed tree in the store, never from a candidate, and a checker that gives no
+verdict fails the request instead of rejecting the candidate. Builder
+toolchains are laid out as gcc expects of a relocated installation
+(`bin/`, `libexec/gcc/<triple>/<version>/`, `lib/gcc/<triple>/<version>/`),
+with SBCL and its core next to them.
 
 ## 12. Status of the build mailbox and the reset register in other configurations
 

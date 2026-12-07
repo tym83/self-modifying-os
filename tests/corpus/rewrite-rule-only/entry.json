@@ -1,0 +1,8 @@
+{
+ "kind": "patch",
+ "file": "change.patch",
+ "base": "../../..",
+ "task_class": 1,
+ "expect": "pass",
+ "why": "a change of kernel behaviour only (a new rewrite rule): class 1 may make it"
+}

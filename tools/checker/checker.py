@@ -36,6 +36,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE_TREE = ["Makefile", "boot", "kernels", "shared", "tools"]
 sys.path.insert(0, HERE)
 import areas as areas_mod  # noqa: E402
 import inv2  # noqa: E402
@@ -56,7 +57,7 @@ def corpus_entries(dirs):
         for n in names:
             with open(os.path.join(d, n, "entry.json")) as f:
                 e = json.load(f)
-            e["dir"] = os.path.join(d, n)
+            e["dir"] = os.path.abspath(os.path.join(d, n))
             e["name"] = n
             out.append(e)
     return out, None
@@ -70,10 +71,19 @@ def run_entry(e, areas):
     if e["kind"] == "patch":
         base = e["base"] if os.path.isabs(e["base"]) else os.path.join(e["dir"], e["base"])
         with tempfile.TemporaryDirectory() as t:
-            cand = os.path.join(t, "c")
-            subprocess.run(["cp", "-a", base, cand], check=True)
-            subprocess.run(["patch", "-s", "-p1", "-d", cand, "-i", os.path.join(e["dir"], e["file"])], check=True)
-            c = areas_mod.classify(base, cand, areas)
+            # only the source tree takes part: build outputs and dependencies
+            # of a checkout are not part of any candidate
+            src, cand = os.path.join(t, "b"), os.path.join(t, "c")
+            for d in (src, cand):
+                os.makedirs(d)
+                parts = [p for p in SOURCE_TREE if os.path.exists(os.path.join(base, p))]
+                tar = subprocess.run(["tar", "c", "--exclude=build", "--exclude=__pycache__", "-C", base] + parts,
+                                     stdout=subprocess.PIPE, check=True).stdout
+                subprocess.run(["tar", "x", "-C", d], input=tar, check=True)
+            p = subprocess.run(["patch", "-s", "-p1", "-d", cand, "-i", os.path.join(e["dir"], e["file"])])
+            if p.returncode:
+                return "unappliable"
+            c = areas_mod.classify(src, cand, areas)
         allowed = areas["task_classes"][str(e["task_class"])]["may_change_protected"]
         return "reject" if c["protected"] and not allowed else "pass"
     raise ValueError(f"unknown corpus entry kind {e['kind']}")

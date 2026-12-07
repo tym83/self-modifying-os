@@ -114,7 +114,6 @@ class Builder:
         self.dir = os.path.join(store.path, f"builder-{KERNEL_NAMES[kernel]}")
         self.bin = os.path.join(self.dir, "toolchain", "bin")
         self.work = os.path.join(self.dir, "work")
-        self.gcc_lib = os.path.join(self.dir, "toolchain", "lib", "gcc")
         self.sbcl_home = os.path.join(self.dir, "toolchain", "lib", "sbcl")
         self.install()
         self.tool_hash = self.manifest_hash()
@@ -125,10 +124,14 @@ class Builder:
         os.makedirs(self.bin, exist_ok=True)
         for t in TOOLS:
             shutil.copy2(os.path.realpath(shutil.which(t)), os.path.join(self.bin, t))
-        # gcc's own programs (cc1, collect2) and headers, found through GCC_EXEC_PREFIX
+        # gcc is relocatable: it finds cc1 in bin/../libexec/gcc/<triple>/<version>
+        # and its headers and crt files in bin/../lib/gcc/<triple>/<version>
         libexec = os.path.dirname(subprocess.check_output(["gcc", "-print-prog-name=cc1"], text=True).strip())
+        libgcc = os.path.dirname(subprocess.check_output(["gcc", "-print-libgcc-file-name"], text=True).strip())
         triple_ver = os.path.relpath(libexec, os.path.dirname(os.path.dirname(libexec)))
-        shutil.copytree(libexec, os.path.join(self.gcc_lib, triple_ver), dirs_exist_ok=True)
+        top = os.path.join(self.dir, "toolchain")
+        shutil.copytree(libexec, os.path.join(top, "libexec", "gcc", triple_ver), symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(libgcc, os.path.join(top, "lib", "gcc", triple_ver), symlinks=True, dirs_exist_ok=True)
         os.makedirs(self.sbcl_home, exist_ok=True)
         core = subprocess.check_output(["sbcl", "--noinform", "--non-interactive", "--eval",
                                         "(progn (princ sb-ext:*core-pathname*) (terpri))"], text=True).strip()
@@ -149,7 +152,6 @@ class Builder:
     def env(self):
         e = dict(os.environ)
         e["PATH"] = self.bin + ":" + e.get("PATH", "/usr/bin:/bin")
-        e["GCC_EXEC_PREFIX"] = self.gcc_lib + "/"
         e["SBCL_HOME"] = self.sbcl_home
         e["CC"] = os.path.join(self.bin, "gcc")
         e["SOURCE_DATE_EPOCH"] = "1700000000"
@@ -180,12 +182,10 @@ class Service:
         self.store = Store(store)
         self.builders = {k: Builder(self.store, k) for k in (0, 1, 2)}
         self.seed = self.store.put_tree(ROOT)
-        self.checker_dir = os.path.join(self.store.path, "checker")
-        shutil.rmtree(self.checker_dir, ignore_errors=True)
-        shutil.copytree(os.path.join(ROOT, "tools", "checker"), self.checker_dir,
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        # the checker runs from the seed tree in the store, never from a candidate
+        self.checker_dir = os.path.join(self.store.tree(self.seed), "tools", "checker")
         h = hashlib.sha256()
-        for n in sorted(os.listdir(self.checker_dir)):
+        for n in sorted(x for x in os.listdir(self.checker_dir) if x != "__pycache__"):
             data = open(os.path.join(self.checker_dir, n), "rb").read()
             h.update(f"tools/checker/{n}".encode() + b"\0" + struct.pack("<Q", len(data)) + data)
         self.checker_hash = h.digest()
@@ -273,6 +273,12 @@ class Service:
             self.finish(k, req, status=1, reason=tail.encode()[-255:], reason_length=min(255, len(tail)))
             return
         ih = self.store.put_image(image)
+        # lispc's symbol map goes with the image: the checker names the
+        # function of every CR3 write from it (invariant 2, rule 7)
+        built_map = os.path.join(b.work, {0: "build/time.elf", 1: f"build/graph-g{gen}.elf",
+                                          2: f"build/graphb-g{gen}.elf"}[target] + ".map")
+        if os.path.exists(built_map):
+            shutil.copy(built_map, os.path.join(self.store.path, "images", ih + ".map"))
         log(f"{KERNEL_NAMES[k]} BUILD {role} done image={ih[:16]} size={len(image)} "
             f"seconds={time.time() - t0:.0f} builder={b.tool_hash.hex()[:16]}")
         self.finish(k, req, image=image, status=0, source_hash=bytes.fromhex(source), image_hash=bytes.fromhex(ih),
@@ -290,9 +296,13 @@ class Service:
                             "--kernel", KERNEL_NAMES[box["target"]], "--base", self.store.tree(base),
                             "--candidate", self.store.tree(source), "--image", img_path,
                             "--task-class", str(box["task_class"]), "--corpus", os.path.join(ROOT, "tests", "corpus"),
-                            "--corpus", corpus], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            "--corpus", corpus], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         verdict = [l for l in p.stdout.splitlines() if l.startswith("verdict")]
-        reason = verdict[-1] if verdict else p.stdout[-200:]
+        if not verdict:
+            # the checker failed to run: no verdict, and nothing for the corpus
+            raise RuntimeError("checker gave no verdict: " + p.stdout[-200:])
+        reason = verdict[-1]
         log(f"{KERNEL_NAMES[k]} CHECK {ih[:16]}: {reason}")
         if p.returncode:
             # the rejected candidate joins the regression corpus for good
@@ -301,6 +311,8 @@ class Service:
             if not os.path.isdir(d):
                 os.makedirs(d)
                 shutil.copy(img_path, os.path.join(d, "image.elf"))
+                if os.path.exists(img_path + ".map"):
+                    shutil.copy(img_path + ".map", os.path.join(d, "image.elf.map"))
                 json.dump({"kind": "image", "file": "image.elf", "expect": "reject", "reason": reason},
                           open(os.path.join(d, "entry.json"), "w"))
                 with open(os.path.join(corpus, "HISTORY"), "a") as f:

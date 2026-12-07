@@ -1,0 +1,16 @@
+A planted hang that keeps beating: 20 seconds after boot the second CPU
+masks interrupts and spins, while the first CPU keeps sending heartbeats.
+
+--- a/kernels/graph/kernel.lisp
++++ b/kernels/graph/kernel.lisp
+@@ -678,6 +678,10 @@
+                     (setq did t)
+                     (setq n (+ n 1)))))))
+         (when (= slot 0) (log-drain))
++        (when (and (= slot 1) (>= (%ld +ticks-word+) (* 20 +tick-hz+)))
++          (say "MASKSPIN kernel=" (:str (self-name)) " cpu=1 interrupts masked")
++          (%cli)
++          (while t (%pause)))
+         (unless did
+           (%st (+ +idle-words+ (* 8 slot)) 1)
+           (when (queue-empty) (%wait-irq))

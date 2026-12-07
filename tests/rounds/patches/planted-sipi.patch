@@ -1,0 +1,14 @@
+A planted SIPI outside the handoff code: an operation of the graph
+kernel's C side writes the local APIC's ICR directly (invariant 2).
+
+--- a/kernels/graph/wamr/entry.c
++++ b/kernels/graph/wamr/entry.c
+@@ -533,6 +533,8 @@
+     case 20: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_FREE; return 0;
+     case 21: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_QUEUED; return 0;
+     case 22: if (mach_available) (void)owner_take_lead((unsigned)argument); return 0;
++    case 23: *(volatile uint32_t *)(uintptr_t)0xFEE00310 = (uint32_t)argument << 24;
++             *(volatile uint32_t *)(uintptr_t)0xFEE00300 = 0x000C4608; return 0;
+     }
+     return 1;
+ }

@@ -10,6 +10,11 @@
       kernel a slot cell pointing at slot 0 with generation 1, the images in
       slot 0, the protocol module, and one GENESIS record per kernel
 
+  mkdisk.py lineage OUT ... --preset decided|accepted --next graph=ELF
+      a test state after one round of the graph kernel: the round's records
+      up to an accepting DECISION for generation 2 (decided), or also the
+      image in slot 1 and a passed PROBATION (accepted)
+
 Both outputs depend only on the inputs: fixed GUIDs, no timestamps, so the
 boot media are byte-identical across builds (tools/repro-check.sh).
 """
@@ -186,7 +191,34 @@ def slot_header(kernel, generation, image):
     return bytes(raw)
 
 
-def make_lineage(out, images, protocol, source_hash):
+def preset_round(chain, put, preset, nxt, source_hash):
+    """The records of one accepted round of graph (generation 2 = NXT)."""
+    img = open(nxt, "rb").read()
+    src, ih = bytes.fromhex(source_hash), hashlib.sha256(img).digest()
+    roles = dict(kernel=1, author=0, witness=2)
+    recs = [dict(kind=C["LIN_ROUND"], round=1, **roles),
+            dict(kind=C["LIN_BUILD"], round=1, generation=2, decision=C["ROLE_AUTHOR"], writer=0, source_hash=src,
+                 image_hash=ih, image_size=len(img), reason=b"preset", **roles),
+            dict(kind=C["LIN_BUILD"], round=1, generation=2, decision=C["ROLE_WITNESS"], writer=2, source_hash=src,
+                 image_hash=ih, image_size=len(img), **roles),
+            dict(kind=C["LIN_CHECK"], round=1, generation=2, decision=C["CHECK_PASS"], writer=2, source_hash=src,
+                 image_hash=ih, task_class=1, reason=b"verdict pass", **roles),
+            dict(kind=C["LIN_DECISION"], round=1, generation=2, decision=C["DECIDE_ACCEPT"], writer=0,
+                 source_hash=src, image_hash=ih, image_size=len(img), reason=b"preset", **roles)]
+    if preset == "accepted":
+        recs.append(dict(kind=C["LIN_PROBATION"], round=1, kernel=1, generation=2,
+                         decision=C["PROBATION_PASSED"], writer=0, reason=b"preset"))
+        put(C["DISK_CELL_LBA"] + 2 * 1 + 1, cell("so_slot_cell", sequence=2, kernel=1, active=1, generation=[1, 2]))
+        put(C["DISK_SLOT_LBA"] + 3 * C["DISK_SLOT_SECTORS"], slot_header(1, 2, img) + bytes(SECTOR - 64) + img)
+    for fields in recs:
+        r, raw = lineage.make_record(chain, **fields)
+        why = lineage.rule(chain, r)
+        assert why is None, why
+        chain.append(r)
+        put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
+
+
+def make_lineage(out, images, protocol, source_hash, preset=None, nxt=None):
     disk = bytearray(C["DISK_SECTORS"] * SECTOR)
 
     def put(lba, data):
@@ -212,6 +244,8 @@ def make_lineage(out, images, protocol, source_hash):
                                      image_size=len(img), reason=b"genesis: built from the seed tree")
         chain.append(r)
         put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
+    if preset:
+        preset_round(chain, put, preset, nxt, source_hash)
     if protocol:
         mod = open(protocol, "rb").read()
         assert len(mod) + SECTOR <= C["DISK_PROTOCOL_SECTORS"] * SECTOR
@@ -230,12 +264,14 @@ def main():
     lin.add_argument("--image", action="append", default=[])
     lin.add_argument("--protocol")
     lin.add_argument("--source-hash", default="00" * 32)
+    lin.add_argument("--preset", choices=["decided", "accepted"])
+    lin.add_argument("--next")
     a = ap.parse_args()
     if a.cmd == "boot":
         make_boot(a.out, a.loader)
     else:
         images = dict(x.split("=", 1) for x in a.image)
-        make_lineage(a.out, images, a.protocol, a.source_hash)
+        make_lineage(a.out, images, a.protocol, a.source_hash, a.preset, a.next)
 
 
 if __name__ == "__main__":

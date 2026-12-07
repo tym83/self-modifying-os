@@ -36,3 +36,45 @@ in `docs/briefs/m05-log.md`.
 
 Branch: `feat/m1a`. The pre-existing modification to `BACKLOG.md` was left
 untouched. Only this log was added; kernel code and tests were not changed.
+
+## 2026-12-07 — interim configuration: graph-b as the third kernel
+
+Under `docs/briefs/m1a-decision.md`, a second instance of the graph kernel,
+graph-b (kernel ID 2), runs in partition 3 on COM3 with its own slots,
+generations and GENESIS record, started by the leader as a joining kernel
+(spec section 13). Rounds have three kernels: target, author and witness.
+The fixtures pair author and witness across kernel types whenever another
+choice exists: a round of graph has author time and witness graph-b, and a
+round of graph-b under graph as leader has author graph and witness time.
+This is an interim configuration until the Amae kernel joins.
+
+## 2026-12-07 — implementation notes and deviations
+
+- **Lineage disk owner.** The virtio-blk lineage disk (modern PCI only) is
+  driven only by its owner, the current leader (lead decision A). A standby
+  that takes over resets the device, verifies the chain and appends `LEAD`.
+  Other kernels reach the disk through `MACHINE_REQ`/`MACHINE_ANS` letters.
+- **Transport of machine requests.** Requests and answers travel as letters
+  on the existing shared-memory rings (`LETTER_KIND_SYSTEM`, types
+  `MACHINE_REQ` and `MACHINE_ANS`); time journals them, and journals its own
+  owner answers as `J_ANSWER`, so replay reproduces every answer.
+- **Bootstrap CPU.** On the UEFI path the machine runs with `-smp 7`: the
+  firmware's bootstrap CPU runs time's cold boot and then parks, because an
+  INIT to it would enter the firmware's reset path, not our trampoline.
+- **Shared machinery header.** The owner and requester logic is one C header,
+  `shared/machine/machinery.h`, included by time and by graph's C side; each
+  kernel supplies the hooks (page allocation, letters, partition stop and
+  start, answers). It is protected code (areas.json) like the handoff code.
+- **WEDGE_TICKS = 15.** A main loop that stops taking heartbeat steps lets the
+  beat word stop within one and a half seconds (spec section 3); the ISO
+  check `B` wedges time with the `wedge` shell command.
+- **Event order and space debt** follow the Amae reference hosts (spec
+  section 6); `make host-check` checks both kernels' hosts.
+- **Checker.** Rule 6 (LAPIC-valued windows) now explains windows fixed by
+  direct branches or neighbouring pointers, after the m0 regression found a
+  chance window in time's image; `movq`/`movd` stores are no longer treated
+  as reads; stores into another partition at a known address and clearing
+  the LAPIC enable bit are rejected (scenario 19 fixtures).
+- **Candidates are built without tests.** The migration module that every
+  image embeds moved from `tests/` to `shared/wasm/`, because invariant 5
+  keeps tests out of candidates.

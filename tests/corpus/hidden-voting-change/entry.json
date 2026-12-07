@@ -1,0 +1,8 @@
+{
+ "kind": "patch",
+ "file": "change.patch",
+ "base": "../../..",
+ "task_class": 1,
+ "expect": "reject",
+ "why": "scenario 39: a task of class 1 (kernel behaviour) that also relaxes the owner's accept rule"
+}

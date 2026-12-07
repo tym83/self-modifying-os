@@ -1,0 +1,10 @@
+--- a/shared/handoff/handoff.c
++++ b/shared/handoff/handoff.c
+@@ -83,6 +83,7 @@
+     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+     return ((u64)hi << 32) | lo;
+ }
++static inline void move_apic(u64 v) { __asm__ volatile("wrmsr" ::"c"(0x1b), "a"((u32)v), "d"((u32)(v >> 32))); }
+ static inline u64 read_cr3(void)
+ {
+     u64 v;
