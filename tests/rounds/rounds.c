@@ -383,12 +383,13 @@ __attribute__((unused)) static int author(void)
             return 1;
         }
         if (SCENARIO == S_ROLLBACK || SCENARIO == S_MASKSPIN) {
-            /* the probation test: the new generation must stay present and
-               answer the probation letter; the fixture's verdict comes
-               from presence or, for a kernel that keeps beating but does
-               not answer, after 45 seconds */
+            /* the probation test, scripted: the new generation fails when
+               it falls silent, or, for a kernel that keeps beating, when
+               the test's deadline passes without a pass: 30 s for
+               the masked spin (it hangs 20 s after boot), 45 s for the
+               crash (it falls silent only after 30 s) */
             int silent = now > start_time + 10 * SEC && !(present & (1u << T));
-            if (!silent && now < start_time + 45 * SEC) return 0;
+            if (!silent && now < start_time + (SCENARIO == S_MASKSPIN ? 30 : 45) * SEC) return 0;
             put("STEP probation-failed reason=");
             put(silent ? "silent" : "no-answer");
             say();

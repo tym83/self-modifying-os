@@ -463,10 +463,11 @@ partition get two each, in MADT order), starts its own first CPU with
 interrupts off. The leader and successor named by the lead cell become
 `leader` and `successor` of the table; the leader owns the lineage disk.
 
-The stand runs this configuration as `qemu-system-x86_64 -machine pc -m 2G
--smp 7` with OVMF (`OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`, and
+The stand runs this configuration as `qemu-system-x86_64 -machine q35 -m 2G
+-smp 7` (the ICH9 chipset, whose FADT names the reset register that the
+machine rollback of section 9 needs; QEMU's i440FX FADT names none) with OVMF (`OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`, and
 `-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0` so that every PCI BAR lies
-below 4 GiB), the boot disk on IDE and the lineage disk as
+below 4 GiB), the boot disk on the chipset's AHCI controller and the lineage disk as
 `virtio-blk-pci,disable-legacy=on`. Seven CPUs give the parked bootstrap CPU
 plus two per partition. Guest RAM is a shared `memory-backend-file` when the
 build service of section 11 runs. The loader copies the ELF segments of time

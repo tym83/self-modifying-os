@@ -164,7 +164,7 @@ class Machine:
         self.qmp = Qmp(os.path.join(self.dir, f"qmp{b}.sock"))
         self.qmp.dir = self.dir
         self.com = {n: Log(os.path.join(self.dir, f"com{n}-{b}.log")) for n in (1, 2, 3)}
-        args = ["nice", "qemu-system-x86_64", "-machine", "pc,memory-backend=ram", "-object",
+        args = ["nice", "qemu-system-x86_64", "-machine", "q35,memory-backend=ram", "-object",
                 f"memory-backend-file,id=ram,size=2G,mem-path={self.ram},share=on", "-m", "2G", "-smp", "7",
                 "-accel", "tcg", "-display", "none", "-no-shutdown",
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF_CODE}",
@@ -413,6 +413,11 @@ def scenario_rollback(name, fixture, label):
         spin = m.com[2].find(r"MASKSPIN kernel=graph")
         t_fail = m.com[1].when(i_fail) if fail else None
         t_back = m.com[2].when(i_b1) if b1 else None
+        # the hang starts at graph's last heartbeat line before the failure
+        # (crash) or at the masked spin (maskspin)
+        hang = [t for t, l in m.com[2].items if t_fail and t <= t_fail and
+                (l.startswith("HB kernel=graph ") if not spin else l.startswith("MASKSPIN"))]
+        t_hang = hang[-1] if hang else None
         gaps = {k: heartbeat_gap(m.com[n], k, t_fail - 20, t_back + 5) if t_fail and t_back else (None, 0)
                 for n, k in ((1, "time"), (3, "graph-b"))}
         time.sleep(2)
@@ -422,14 +427,15 @@ def scenario_rollback(name, fixture, label):
     chain, problem = m.chain()
     lead, cells = m.cells()
     pr = recs(chain, "LIN_PROBATION", decision=S["PROBATION_ROLLED_BACK"])
-    within = t_fail and t_back and t_back - t_fail < 30
+    within = t_hang and t_back and t_back - t_hang < 30
     others = all(g[0] is not None and g[0] < 3.0 for g in gaps.values())
     ok = (problem is None and started and fail and rb and rb.group(1) == "0" and b1 and hb1 and within and others
           and img[0] and pr and cells[1]["active"] == 0 and chain[-1]["sum_generation"][1] == 1)
     detail = (f"probation failed ({fail and fail.group(1)}"
               + (f", after '{spin[0][1].group(0)}'" if spin else "")
               + f"); rollback record PROBATION gen=1; slot_start(graph, 1) through INIT status "
-              f"{rb and rb.group(1)}; graph back at gen 1 after {t_back - t_fail:.1f} s by the stand's clock"
+              f"{rb and rb.group(1)}; graph back at gen 1 {t_back - t_hang:.1f} s after the hang began and "
+              f"{t_back - t_fail:.1f} s after the failure was decided, by the stand's clock"
               if within else f"rollback timing missing: fail={fail} boot={b1}")
     detail += " | " + ", ".join(f"{k} longest heartbeat pause {g[0] and round(g[0], 2)} s ({g[1]} beats)"
                                 for k, g in gaps.items())
