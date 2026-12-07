@@ -21,7 +21,7 @@ nice cmake --build build/wasm3-current -j4
 nice cmake -S deps/wamr/product-mini/platforms/linux -B build/wamr \
     -DCMAKE_BUILD_TYPE=Release -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=0 \
     -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 \
-    -DWAMR_BUILD_BULK_MEMORY=1 -DWAMR_BUILD_SIMD=0 -DWAMR_BUILD_REF_TYPES=0 \
+    -DWAMR_BUILD_BULK_MEMORY=1 -DWAMR_BUILD_SIMD=0 -DWAMR_BUILD_REF_TYPES=1 \
     -DWAMR_BUILD_LIBC_WASI=0
 nice cmake --build build/wamr -j4
 if [ ! -x deps/wabt-1.0.36/bin/wat2wasm ]; then

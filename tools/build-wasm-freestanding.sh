@@ -11,12 +11,8 @@ for name in bind code compile core deterministic env exec function info module p
     case "$name" in parse|validate) source="build/time-wasm3/m3_$name.c" ;; esac
     nice gcc -O2 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector \
       -fno-asynchronous-unwind-tables -mno-red-zone -ffunction-sections -fdata-sections \
-      -U__linux__ -U__unix__ -U__unix -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Dd_m3GuardedMemory=0 \
-      -Dd_m3HasRefTypes=0 -Dd_m3HasExtendedConst=0 -Dd_m3HasMultiMemory=0 \
-      -Dd_m3HasMemory64=0 -Dd_m3HasCompactImports=0 -Dd_m3HasWideArithmetic=0 \
-      -Dd_m3HasAtomics=0 -Dd_m3HasExceptionHandling=0 -Dd_m3HasTypedRefs=0 \
-      -Dd_m3HasStackSwitching=0 -Dd_m3HasSnapshots=0 \
-      -DM3_THREAD_LOCAL= -DM3_HAS_THREAD_LOCAL=0 -Dd_m3MaxNativeStack=1048576 \
+      -U__linux__ -U__unix__ -U__unix -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
+      -include kernels/time/wasm-config.h \
       -DNDEBUG -Ideps/wasm3/source -c "$source" \
       -o "build/time-wasm3/m3_$name.o"
 done

@@ -9,6 +9,13 @@
   "timeout_seconds": 15,
   "modules": [
     {
+      "file": "modules/bulk-table.wat",
+      "cases": [
+        {"export":"test","args":[],"outcome":"ok","returns":[{"type":"i32","value":46}]},
+        {"export":"dropped","args":[],"outcome":"trap","trap":"table-out-of-bounds"}
+      ]
+    },
+    {
       "file": "modules/f64-bits.wat",
       "spec": ["f64.wast", "conversions.wast"],
       "cases": [

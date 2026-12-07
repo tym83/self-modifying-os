@@ -21,6 +21,7 @@ DEFAULT_OFF = {
     'annotations', 'code-metadata',
 }
 TRAPS = {
+    'table-out-of-bounds': r'out of bounds table access|table index out of bounds|out of bounds table|undefined element',
     'memory-out-of-bounds': r'out of bounds memory access|memory access out of bounds',
     'integer-divide-by-zero': r'integer divide by zero|integer division by zero',
     'integer-overflow': r'integer overflow',

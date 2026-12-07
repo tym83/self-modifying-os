@@ -1,6 +1,6 @@
 # WebAssembly engine conformance set
 
-Executable expectations for the research OS's **MVP + memory bulk operations +
+Executable expectations for the research OS's **MVP + bulk memory +
 mutable globals** contract. The brief takes precedence over the older text in
 `docs/design.ru.md` §6.18. This is a focused regression set, not the entire official
 WebAssembly specification suite.
@@ -18,8 +18,11 @@ Install these exact versions outside this repository:
 
 Build on the Linux stand with `sh tools/build-wasm-host.sh`. WAMR's release
 resolves to commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`. The script disables
-WAMR SIMD, reference types and WASI, and records CMake's configuration in its
-output. The load gate still enforces the complete restricted profile.
+WAMR SIMD and WASI, and records CMake's configuration in its output. The engine
+reference-types switch is enabled because both engines put bulk table operations
+behind that switch. The restricted load gates reject reference-typed values,
+reference instructions, multiple tables and expression element segments while
+retaining `table.init`, `elem.drop` and `table.copy` from bulk memory.
 The runner never downloads tools. A version string alone does not prove the
 source commit or build options; use the pinned build script and retain its output.
 The previous wasm3 v0.5.0 pin fails passive data, growth and reverse snapshot
