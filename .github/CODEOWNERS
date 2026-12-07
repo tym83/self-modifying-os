@@ -1,0 +1,14 @@
+# Gate files: changes need review by the owner (list mirrors tests/gate-files)
+/.github/ @tym83
+/tests/ @tym83
+/tools/check_inv2.py @tym83
+/tools/check-inv2.sh @tym83
+/tools/repro-check.sh @tym83
+/shared/handoff/ @tym83
+/shared/wasm/ @tym83
+/shared/spec.md @tym83
+/shared/gen/ @tym83
+/tools/gen-shared.py @tym83
+/tools/check-shared.sh @tym83
+/Makefile @tym83
+/CLAUDE.md @tym83
