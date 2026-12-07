@@ -9,11 +9,19 @@ LIMINE_DIR ?= $(HOME)/tools/limine-11.4.1
 SBCL_VERSION := 2.2.9.debian
 SPEC_H := shared/gen/selfos.h
 
+# Reproducible builds (tools/repro-check.sh): a fixed timestamp for every tool
+# that records one, no build path in any output, inputs in sorted order.
+SOURCE_DATE_EPOCH ?= 1700000000
+export SOURCE_DATE_EPOCH
+export LC_ALL := C
+export TZ := UTC
+REPRO := -ffile-prefix-map=$(CURDIR)=.
+
 HO_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fpie -fvisibility=hidden \
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-jump-tables \
-	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror
+	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror $(REPRO)
 TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno-pie -mcmodel=small \
-	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror
+	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
 .PHONY: all check clean
@@ -41,7 +49,7 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 		else echo "handoff blob $$got is not the accepted version $$want (shared/handoff/ACCEPTED)"; rm -f $@; exit 1; fi; fi
 
 # ---- time (C)
-TIME_C := $(wildcard kernels/time/*.c)
+TIME_C := $(sort $(wildcard kernels/time/*.c))
 TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
 $(B)/time/wasm.o: TIME_CFLAGS += -Ideps/wasm3/source -Ibuild -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 $(B)/time/wasm.o: Makefile kernels/time/wasm-config.h
@@ -64,7 +72,7 @@ $(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a
 
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers
-LISPC := $(wildcard tools/lispc/*.lisp)
+LISPC := $(sort $(wildcard tools/lispc/*.lisp))
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
 	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp kernels/graph/wasm.lisp
 $(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*) $(B)/wasm_cases.h tools/restrict-wasm.py shared/wasm/abi-fixture.h shared/wasm/module-job.h $(SPEC_H)
@@ -90,7 +98,8 @@ $(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.c
 	mkdir -p $(B)/iso/boot/limine
 	cp $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf $(B)/iso/boot/
 	cp boot/limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin $(B)/iso/boot/limine/
-	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
+	touch -h -d @$(SOURCE_DATE_EPOCH) $(B)/iso $(B)/iso/boot $(B)/iso/boot/* $(B)/iso/boot/limine/*
+	xorriso -as mkisofs --modification-date=$$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y%m%d%H%M%S00) -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
 		-boot-info-table -o $@ $(B)/iso 2>/dev/null
 	$(LIMINE_DIR)/limine bios-install $@ 2>/dev/null
 
