@@ -406,3 +406,109 @@ Graph now updates that writer field in the same sealed table transaction.
 The post-takeover audit passes after the metadata correction:
 `PASS permissions after takeover: 50724 leaf mappings on four CPUs checked against partition writers/readers`.
 The same run passes m0 10/10 (build/pages-takeover.log); inv2 remains green.
+
+## Event work, memory/debt snapshots and successor recovery
+
+Added the full migration exercise: the original Wasm module runs on each
+engine, receives start/timer/answer/letter/continue events through its exported
+allocation/step functions, and checks its stack pointer and duplicate debts.
+Graph takes each module step from an active pair on its interaction-net queue.
+Time executes steps from journal ticks. Presence comes from the kernel's
+heartbeat view; full module mailboxes remember their peer for a space event.
+The native instance quotas use the same limit encoded in the start event.
+
+The context area now contains four 2-MiB slots, two per writer, with read-only
+peer mappings. Each snapshot contains the actual full linear memory and the
+pointer-free generated debt layout. Alternating slots retain the previous
+committed snapshot during a failed publication. The successor claims a snapshot
+only after stopping the source CPUs with the accepted handoff code.
+
+The first complete stand migration run reported:
+```
+PASS 5 bidirectional migration: 1000 wasm3 + 1000 WAMR + 1000 wasm3; memory sha256=e40864a4bf72d78b12d3291053316fe19fabe6ed767ee27412924c73a545a00a; timer/letter/answer each once
+PASS 6 halted-source migration: stopped at 440, restored 400, lost 40 < 100; memory sha256=e40864a4bf72d78b12d3291053316fe19fabe6ed767ee27412924c73a545a00a
+```
+The external oracle reads snapshot headers, debt and every memory byte through
+QMP, verifies the transport checksum, compares full memory to an independent
+counter/accumulator calculation and to the uninterrupted run, and checks console
+bytes. Evidence: build/migration-test.log and build/migration-run/.
+
+The first aggregate m05 attempt passed m0, all four conformance paths and both
+migration checks, then correctly rejected the journal: entry 3268 had logical
+time 3264 (build/m05-attempt1.log and QMP dump in build/m05-run/). Restart had
+reset the recorder clock to the published prefix despite a committed tail.
+The recorder now resumes after the entire committed tail, including its last
+tick. Incoming snapshots are journalled as byte chunks plus a commit before
+restore; ownership changes are journal inputs too. Module memory and host debt
+participate in the published state hash and are re-executed during replay with
+external effects suppressed. Replay does not consult a live peer snapshot.
+
+The IRQ path now publishes the shared heartbeat word, independently of a long
+module call. Native calls enable interrupts; heartbeat letters retain their
+normal single-producer queue path. This preserves liveness during replay and
+keeps floating-point state untouched in the interrupt handler.
+
+## Complete bulk profile and independent adapters
+
+Inspection found that both engines put bulk table instructions behind their
+reference-types build switch. With that switch off, pinned iwasm rejected the
+valid new bulk-table.wat with `WASM module load failed: zero byte expected`.
+Enabled the internal implementation and extended native validation to reject
+reference values/instructions, multiple tables, expression element segments
+and custom memory page sizes. The suite now has 35 modules / 95 cases; both
+CLI engines and both native engines pass it. The official pins are unchanged.
+
+The second aggregate run passed all seven checks (build/m05-attempt2.log).
+Its halted-source case stopped at 1058, restored checkpoint 1000 and lost 58
+steps. Unlike the initial shorter halt exercise, checkpoint 1000 carries all
+three debts. Both cold and post-takeover permission walks covered 58404 leaves.
+
+Added strict native Amae import/export count, name and signature validation.
+The first WAMR gate incorrectly indexed expected arities through the registered
+NativeSymbol array: WAMR sorts that array in place (wasm_native.c, qsort).
+Using an independent immutable name order fixes the gate; both native suites
+again pass 95/95 (build/private-host-build.log and build/conf-{time,graph}.log).
+
+Separated the time and graph host implementations into their kernel trees;
+they share generated wire contracts and acceptance drivers, not an executable
+host implementation. Snapshot headers now identify the source binary in the
+boot-image registry. Engine factories accept registry bytes and validate the
+Amae contract before execution; restoration rejects an unknown module.
+
+## Final acceptance
+
+Ran `nice tests/m05.sh` in `/home/ubuntu/m05` on the Linux stand after the
+module registry and independent host adapters were integrated. Full output:
+`build/m05-verified.log`; host results: `build/m05-host-{wasm3,iwasm}.log`;
+milestone-zero results: `build/m05-m0.log`; serial and QMP artifacts:
+`build/m05-run/`. No build or guest execution was performed on the Mac, and
+the stand's `/home/ubuntu/selfos` checkout was not changed.
+
+Verbatim final acceptance lines:
+
+```text
+PASS 1 milestone 0 regression: 10/10
+PASS conformance time: 95 cases, 0 failures
+PASS conformance graph: 95 cases, 0 failures
+PASS 2 conformance: host wasm3/iwasm and native time/graph pass all 35 modules; 37 exact f64 cases agree
+PASS 5 bidirectional migration: 1000 wasm3 + 1000 WAMR + 1000 wasm3; memory sha256=e40864a4bf72d78b12d3291053316fe19fabe6ed767ee27412924c73a545a00a; timer/letter/answer each once
+PASS 6 halted-source migration: stopped at 1048, restored 1000, lost 48 < 100; memory sha256=e40864a4bf72d78b12d3291053316fe19fabe6ed767ee27412924c73a545a00a
+PASS 3 partition memory: 2048 allocation/free cycles per kernel; before: 58404 leaf mappings on four CPUs checked against partition writers/readers; after takeover: 58404 leaf mappings on four CPUs checked against partition writers/readers
+PASS 4 journalled parallel work: 93 independently recomputed completions on CPUs 0 and 1; forced-halt replay matches published hash
+PASS 7 invariant 2: all three images including embedded engines pass; planted violations rejected by m0
+m05: 7/7 checks passed
+```
+
+Final failures: none. Earlier failures and their corrections are recorded
+above. The implementation uses the permitted shared-memory snapshot transport;
+its bounded slots and per-writer permissions are specified in `shared/spec.md`.
+The acceptance module uses a 16-page launch limit and checkpoints every 100
+steps; the observed halted-source loss was 48 steps. CLI ABI fixtures and
+native import bindings are distinct checks, as documented in the conformance
+README. This does not claim migration of arbitrary WebAssembly state outside
+the Amae memory-only contract. No acceptance check was waived.
+
+Implementation commits, in order (excluding the lead's event-contract commit):
+`6de6050`, `8aaca94`, `461a867`, `9406cbf`, `4c17af4`, `89693e3`, `17199b7`,
+`42faa2e`, `73a8d8a`, `ce94646`. The accompanying documentation commit records
+this final result. All commits are signed off; nothing was pushed.

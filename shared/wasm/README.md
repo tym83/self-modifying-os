@@ -7,7 +7,7 @@ WebAssembly specification suite.
 
 ## Run on a test host
 
-Install these exact versions outside this repository:
+Build these pinned tools in the ignored `deps/` and `build/` directories on the stand:
 
 | Tool | Pin | Configuration |
 | --- | --- | --- |
@@ -208,12 +208,27 @@ manifest. Startup validation must complete before invoking code. For a different
 transport add an `invoke` adapter while retaining the shared assembly, expected
 values, timeout/crash handling and migration checks.
 
-For kernel integration, also instantiate the **original** `abi-echo.wat`, bind
-its seven imports according to the `abi` object in `expected.json`, and compare
-the native host's observations. Bind `console` with no return value. Apply the
-page cap in the actual kernel loader, and transfer the original snapshot
-module's full linear memory between event boundaries. Native tests must cover
-those embedding paths separately; the CLI fixture is not a substitute.
+## Native acceptance
+
+`tests/m05.sh` runs m0, both CLI suites and the two kernels. The boot images carry
+the original 35 modules as 95 execution/load cases, without expected results.
+`kernel-results.py` compares actual values and trap diagnostics to `expected.json`
+on the stand. Both native validators enforce the restricted profile themselves.
+
+The **original** `abi-echo.wat` binds native imports in both kernels; its calls,
+four asynchronous answers, continuation results, console bytes and outgoing
+letter are checked against the manifest transcript. Each kernel has its own
+host adapter and pending-debt queues. Only wire definitions and acceptance
+orchestration are shared. Native limits use wasm3 resource limits and WAMR
+InstantiationArgs, without rewriting the native test binaries.
+
+`tests/migration.wat` runs 1000 steps on time, 1000 on graph and 1000 back on
+time. Its armed timer, pending request and undelivered letter cross with its
+full memory. The external test compares every memory byte and console output
+with an uninterrupted 3000-step run and an independent expected-state builder.
+The halted-source case restores checkpoint 1000 through the existing successor
+handoff and checks the loss bound of fewer than 100 steps. QMP reads establish
+the snapshot contents, source's last live count, and published replay hash.
 
 ## Contract decisions and open questions
 
@@ -230,10 +245,10 @@ those embedding paths separately; the CLI fixture is not a substitute.
 - A call-depth count includes the entry Wasm function, but excludes host frames.
   Value-stack capacity counts live Wasm operand bytes, excluding frame metadata.
 - The page cap is a host-enforced per-module maximum, not a process heap limit.
-  The test host clamps a binary memory maximum; native quota enforcement is a
-  separate embedding concern.
+  The CLI host clamps a binary memory maximum; native tests enforce the same
+  cap through the actual engines' allocation limits.
 - MVP permits nondeterministic arithmetic NaN signs/payloads in some cases.
-  Global bit-for-bit floating-point determinism would need a stronger policy.
+  NaN signs and payloads are deliberately not constrained; tests use is-NaN.
 - General migration may need globals, memory size, tables, and dropped-segment
   state. This fixture deliberately has fixed-size memory and no such persistent
   external state. It does not establish portability of arbitrary modules.
