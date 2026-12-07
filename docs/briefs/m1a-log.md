@@ -78,3 +78,21 @@ This is an interim configuration until the Amae kernel joins.
 - **Candidates are built without tests.** The migration module that every
   image embeds moved from `tests/` to `shared/wasm/`, because invariant 5
   keeps tests out of candidates.
+
+## 2026-12-07 — acceptance run on the stand
+
+`tests/m1a.sh` on the stand (`~/m1a`), one run from a clean build store:
+`m0: 10/10 checks passed`, `m05: 7/7 checks passed`, `repro ok` without the
+plant and `repro FAIL` (time.elf, selfos.iso, lineage.img differ) with it,
+`make host-check` PASS for both kernels' hosts, and `m1a: 24/24 checks
+passed`. Every acceptance point of the brief and scenarios 12–14, 16–19 and
+21–24 are named checks; 12, 18, 23 and 24 state which part needs the Amae
+protocol or the models of milestone 2 and which check covers their
+machinery.
+
+Faults found and fixed on the way: the ICH9 (q35) machine replaces i440FX on
+the UEFI path because only its FADT names a reset register; time started
+graph's generation 1 at every cold boot even when the slot cells selected
+generation 2; the build service's gcc copy, checker location and checker
+crashes; the checker's treatment of `movq` stores and chance LAPIC windows;
+the planted faults counted ticks across restarts.
