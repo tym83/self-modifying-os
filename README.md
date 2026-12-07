@@ -12,6 +12,8 @@ The graph kernel (`kernels/graph/`, Lisp) owns CPUs 2 and 3 and COM2. It compute
 
 CPUs 4 and 5 and COM3 are reserved for the third kernel.
 
+Milestone 0.5 gave both kernels a common minimum: a page allocator over their own partition, parallel work on two CPUs (the time kernel journals it and replays it), and a WebAssembly engine — wasm3 in the time kernel and WAMR in the graph kernel. A WebAssembly module can be stopped between steps on one kernel and continued on the other, and it reaches the same result as without the move.
+
 Milestone 0.5 adds partition-private page allocators, journalled work on both
 time CPUs, and freestanding wasm3/WAMR interpreters. Both kernels execute the
 same Amae event contract. Modules move between engines with their full linear
