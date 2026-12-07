@@ -339,7 +339,9 @@ void time_cold_main(u32 magic, u64 mbi)
             add_region(&pt, SO_REGION_RING_PRODUCER, s, (u8)(1u << d), s, d, ra, SO_RING_CONS_OFFSET);
             add_region(&pt, SO_REGION_RING_CONSUMER, d, (u8)(1u << s), s, d, ra + SO_RING_CONS_OFFSET, 0x1000);
         }
-    add_region(&pt, SO_REGION_CONTEXT, SO_KERNEL_ALL, 7, 0, 0, SO_CONTEXT_BASE, SO_CONTEXT_SIZE);
+    for (u8 k = 0; k < 2; k++)
+        add_region(&pt, SO_REGION_CONTEXT, k, 7, k, k,
+                   SO_CONTEXT_BASE + k * (SO_CONTEXT_SIZE / 2), SO_CONTEXT_SIZE / 2);
     add_region(&pt, SO_REGION_IMAGES, SO_KERNEL_NONE, 7, 0, 0, SO_IMAGES_BASE, SO_IMAGES_SIZE);
     add_region(&pt, SO_REGION_LOWPAGES, SO_KERNEL_NONE, 0, 0, 0, SO_TRAMP_BASE, SO_PARK_PAGE + 0x1000 - SO_TRAMP_BASE);
     add_region(&pt, SO_REGION_LAPIC, SO_KERNEL_ALL, 7, 0, 0, lapic_addr, 0x1000);
@@ -412,6 +414,7 @@ void time_entry(const struct so_bootinfo *bi, u64 slot, u64 apic)
     (void)slot;
     ptable = (struct so_ptable *)bi->ptable;
     if (bi->reason == SO_BOOT_OWN_AP) {
+        while (!READ_ONCE(recorder_go)) cpu_relax();
         arch_cpu_init();
         paging_load();
         ho_lapic_enable();

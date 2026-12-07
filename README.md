@@ -12,6 +12,15 @@ The graph kernel (`kernels/graph/`, Lisp) owns CPUs 2 and 3 and COM2. It compute
 
 CPUs 4 and 5 and COM3 are reserved for the third kernel.
 
+Milestone 0.5 gave both kernels a common minimum: a page allocator over their own partition, parallel work on two CPUs (the time kernel journals it and replays it), and a WebAssembly engine — wasm3 in the time kernel and WAMR in the graph kernel. A WebAssembly module can be stopped between steps on one kernel and continued on the other, and it reaches the same result as without the move.
+
+Milestone 0.5 adds partition-private page allocators, journalled work on both
+time CPUs, and freestanding wasm3/WAMR interpreters. Both kernels execute the
+same Amae event contract. Modules move between engines with their full linear
+memory and pending timers, requests and letters; successor recovery resumes
+the last committed snapshot. Graph module steps are interaction-net work,
+while time records snapshot inputs and replays module state from its journal.
+
 The kernels share almost no code. The exception is the handoff code in `shared/handoff/`: it is the only code allowed to start and stop CPUs, and a separate script checks that. The contracts between the kernels (partition table, letter rings, heartbeat, handoff calls) are described in [shared/spec.md](shared/spec.md).
 
 ## Building and testing
@@ -19,12 +28,27 @@ The kernels share almost no code. The exception is the handoff code in `shared/h
 Builds and QEMU runs happen on a Linux stand, not on a workstation. The stand needs gcc and binutils from Ubuntu 24.04, SBCL 2:2.2.9-1ubuntu2, QEMU 8.2.2, xorriso, and the Limine 11.4.1 binary release in `~/tools/limine-11.4.1`.
 
 ```sh
-make            # build/selfos.iso: the time kernel and two generations of the graph kernel
-make check      # checks the shared definitions and that only the handoff code starts CPUs
-tests/m0.sh     # milestone 0 acceptance test in QEMU, about three minutes
+sh tools/build-wasm-host.sh  # pinned engines and WABT, on Linux only
+nice make -j4              # build/selfos.iso: time and two graph generations
+nice make -j4 check        # shared definitions and invariant 2
+tests/m0.sh                # milestone 0 acceptance
+tests/m05.sh               # all seven milestone 0.5 checks, including m0
 ```
 
 The acceptance test checks everything from outside the guest: the serial port output, CPU state through QMP, and memory snapshots.
+
+The milestone 0.5 host conformance tools are built on the same Linux stand with
+`sh tools/build-wasm-host.sh` (CMake and curl required). Pins: wasm3 commit
+`28ecb9af6d2040e474a70f7cb7f43666740141fb` (0.9.2), WAMR classic interpreter
+release `WAMR-2.2.0` (commit `217ba3b10c41036f0e9727aa93c2a164dba35e5c`), and
+WABT `1.0.36`. See [shared/wasm/README.md](shared/wasm/README.md) for executable
+paths and configuration. Kernel images embed 35 conformance modules (95 cases),
+including 37 exact f64 checks. The serial observations are compared against
+`expected.json` outside the guest. Native imports, memory quotas, live page
+permissions, journal replay and bidirectional migration have separate external
+oracles. The bounded snapshot transport and its writer permissions are defined
+in [shared/spec.md](shared/spec.md); stand evidence is recorded in
+[docs/briefs/m05-log.md](docs/briefs/m05-log.md).
 
 ## License
 

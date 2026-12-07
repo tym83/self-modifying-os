@@ -14,7 +14,13 @@
 #define J_MAGIC 0x4C4E524A
 #define JHDR_MAGIC 0x4C414E524E4A4C45ull
 
-enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC };
+enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC, J_WORK, J_RESULT,
+       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER };
+
+struct work {
+    u64 id, input, result;
+    u32 cpu, pad;
+};
 
 struct jhdr {
     u64 magic;
@@ -73,16 +79,44 @@ struct state {
     u32 line_len, graph_gen, graph_restarts, halts, hears, cmd, cmd_arg, pad;
     u8 line[64];
     struct peer_state peer[3];
+    struct work pending;
+    u64 work_count[2], work_hash;
+    u64 module_hash;
+    u32 module_bytes, module_crc;
 };
 
-enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT };
+enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE };
 
 static struct state st;
 static int replaying;
+static u64 replay_tail;
+static u8 module_snapshot[SO_SNAPSHOT_SLOT_SIZE];
 static volatile struct so_status *self_status = (void *)(SO_STATUS_BASE + 0x1000ull * SO_KERNEL_TIME);
 static struct ring out_ring[3], in_ring[3];
 static volatile u32 halt_req, halt_ack;
 static volatile u64 recorder_tick_base;
+/* Only the recorder publishes dispatch/completion entries. CPU 0 returns its
+   completed work through this release/acquire mailbox, never into the journal. */
+static struct work dispatch, completed;
+static volatile u32 completion_ready;
+static u64 work_sequence;
+static int work_inflight;
+
+static u64 work_value(u64 input)
+{
+    u64 x = input;
+    for (unsigned i = 0; i < 4096; i++) x = (x ^ (x >> 17)) * 0x9e3779b97f4a7c15ull + i;
+    return x;
+}
+
+static void execute_work(const struct work *w)
+{
+    completed = *w;
+    completed.cpu = (u32)cpu_slot();
+    if (completed.cpu != w->cpu) panic("work dispatched to wrong CPU");
+    completed.result = work_value(w->input);
+    __atomic_store_n(&completion_ready, 1, __ATOMIC_RELEASE);
+}
 
 static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "table" : "?"; }
 static unsigned third(unsigned a, unsigned b) { return 3 - a - b; }
@@ -127,6 +161,11 @@ static void parse_line(void)
         st.halts++;
     } else if (!memcmp(l, "stat", 4)) {
         st.cmd = CMD_STAT;
+    } else if (!memcmp(l, "baseline", 8)) {
+        st.cmd = CMD_BASELINE;
+    } else if (!memcmp(l, "migrate", 7)) {
+        st.cmd = CMD_MIGRATE;
+        st.cmd_arg = !memcmp(l, "migrate halt", 12);
     }
     st.line_len = 0;
     memset(st.line, 0, sizeof st.line);
@@ -143,10 +182,54 @@ static int alive(const struct peer_state *p)
 
 static void fold(const struct jentry *e)
 {
+    int module_replay = replaying || st.entries < replay_tail;
     st.entries++;
     st.lt = e->lt;
     st.cmd = CMD_NONE;
     switch (e->type) {
+    case J_MODULE_DATA: {
+        u32 offset;
+        if (e->len < 4) panic("snapshot journal chunk");
+        memcpy(&offset, e->payload, 4);
+        if (offset == 0) { st.module_bytes = 0; st.module_crc = 0; }
+        if (offset != st.module_bytes || offset > sizeof module_snapshot - (e->len - 4))
+            panic("snapshot journal offset");
+        memcpy(module_snapshot + offset, e->payload + 4, e->len - 4);
+        st.module_bytes += e->len - 4;
+        st.module_crc = crc32c(st.module_crc, e->payload + 4, e->len - 4);
+        break;
+    }
+    case J_MODULE_COMMIT: {
+        const struct so_snapshot *s = (const void *)module_snapshot;
+        u64 sequence;
+        memcpy(&sequence, e->payload, 8);
+        if (s->sequence != sequence || st.module_bytes != sizeof *s + s->debt_bytes + s->memory_bytes)
+            panic("snapshot journal commit");
+        wasm_replay_mode(module_replay, st.hears);
+        wasm_work(5, (u64)(uintptr_t)s);
+        st.module_bytes = 0; st.module_crc = 0;
+        st.module_hash = wasm_state_hash();
+        break;
+    }
+    case J_MODULE_OWNER:
+        wasm_replay_mode(module_replay, st.hears);
+        wasm_work(7, (u64)(uintptr_t)e->payload);
+        st.module_hash = wasm_state_hash();
+        break;
+    case J_WORK:
+        if (st.pending.id) panic("overlapping journal work");
+        memcpy(&st.pending, e->payload, sizeof st.pending);
+        break;
+    case J_RESULT: {
+        const struct work *w = (const void *)e->payload;
+        if (w->id != st.pending.id || w->input != st.pending.input ||
+            w->cpu != st.pending.cpu || w->cpu > 1 || w->result != work_value(w->input))
+            panic("journal work result mismatch");
+        st.work_count[w->cpu]++;
+        st.work_hash = (st.work_hash * 0x100000001b3ull) ^ w->result ^ w->id ^ w->cpu;
+        memset(&st.pending, 0, sizeof st.pending);
+        break;
+    }
     case J_TICK: {
         const struct j_tick *t = (const void *)e->payload;
         st.ticks = t->tick;
@@ -227,6 +310,14 @@ static void fold(const struct jentry *e)
         break;
     }
     }
+    if (e->type == J_TICK || st.cmd == CMD_BASELINE || st.cmd == CMD_MIGRATE) {
+        wasm_replay_mode(module_replay, st.hears);
+        u64 now = st.ticks * (1000000000 / SO_TICK_HZ);
+        if (e->type == J_TICK) {
+            for (unsigned i = 0; i < 10; i++) wasm_work(1, now);
+        } else wasm_work(st.cmd == CMD_BASELINE ? 2 : st.cmd_arg ? 8 : 3, now);
+        st.module_hash = wasm_state_hash();
+    }
 }
 
 static void state_hash(u8 out[32]) { sha256(&st, sizeof st, out); }
@@ -294,7 +385,6 @@ static void effects_tick(void)
 {
     effects_send();
     if (st.ticks % SO_TICK_HZ == 0) {
-        self_status->beat = st.beat;
         self_status->hears = st.hears;
         struct so_heartbeat hb = {st.beat, st.hears, TIME_GENERATION};
         for (unsigned k = 1; k < 3; k++)
@@ -330,6 +420,17 @@ static void do_halt(void)
 static void effects(const struct jentry *e)
 {
     switch (e->type) {
+    case J_WORK: {
+        const struct work *w = (const void *)e->payload;
+        if (w->cpu == 0) execute_work(w);
+        break;
+    }
+    case J_RESULT: {
+        const struct work *w = (const void *)e->payload;
+        kprintf("WORK kernel=time id=%lu cpu=%u result=%lx count0=%lu count1=%lu hash=%lx\n",
+                w->id, w->cpu, w->result, st.work_count[0], st.work_count[1], st.work_hash);
+        break;
+    }
     case J_TICK:
         effects_tick();
         break;
@@ -393,6 +494,12 @@ void boot_release_recorder(void);
 void executor_main(const struct so_bootinfo *bi, int cold)
 {
     (void)bi;
+    pages_init();
+    pages_check();
+    u32 executor_timer = lapic_calibrate(boot_pm_port());
+    ho_lapic_timer(SO_VEC_TIMER, executor_timer / SO_TICK_HZ, 1);
+    wasm_check();
+    replay_tail = cold ? 0 : JHDR->count;
     for (unsigned k = 1; k < 3; k++) {
         ring_open(&out_ring[k], SO_KERNEL_TIME, (u8)k);
         ring_open(&in_ring[k], (u8)k, SO_KERNEL_TIME);
@@ -438,8 +545,29 @@ void executor_main(const struct so_bootinfo *bi, int cold)
             ring_sender_init(&out_ring[k]);
         self_status->state = SO_STATE_RUNNING;
     }
-    recorder_tick_base = st.ticks;
-    rec_lt = st.lt;
+    /* Recover a dispatch whose completion was not committed before the halt.
+       Inspect the entire committed tail, including entries past the published
+       hash, to avoid issuing a completion twice. Effects for unconsumed CPU-0
+       dispatches will run in the normal loop below. */
+    work_inflight = 0;
+    work_sequence = 0;
+    completion_ready = 0;
+    u64 scan_off = 0, dispatch_index = 0, last_tick = st.ticks;
+    for (u64 i = 0; i < JHDR->count; i++) {
+        const struct jentry *e = entry_at(scan_off);
+        if (e->type == J_TICK) last_tick = ((const struct j_tick *)(const void *)e->payload)->tick;
+        if (e->type == J_WORK) {
+            memcpy(&dispatch, e->payload, sizeof dispatch);
+            work_sequence = dispatch.id;
+            dispatch_index = i + 1;
+            work_inflight = 1;
+        } else if (e->type == J_RESULT) work_inflight = 0;
+        scan_off += align8(sizeof *e + e->len);
+    }
+    if (work_inflight && dispatch.cpu == 0 && dispatch_index <= st.entries)
+        execute_work(&dispatch);
+    recorder_tick_base = last_tick;
+    rec_lt = JHDR->count;
     boot_release_recorder();
 
     for (;;) {
@@ -464,6 +592,43 @@ void executor_main(const struct so_bootinfo *bi, int cold)
 /* ---- recorder CPU ---- */
 static struct rx rxbuf;
 static u8 jbuf[sizeof(struct so_letter) + SO_LETTER_MAX_PAYLOAD];
+static u8 snapshot_chunk[4100];
+
+/* Shared snapshots are external inputs too. The recorder commits their bytes
+   before the executor can restore them; replay never reads a live peer slot. */
+static int record_module_snapshot(u64 *seen)
+{
+    const struct so_snapshot *latest = 0;
+    u64 sequence = *seen;
+    for (unsigned i = 0; i < 4; i++) {
+        const struct so_snapshot *s = (const void *)(uintptr_t)(SO_CONTEXT_BASE + i * SO_SNAPSHOT_SLOT_SIZE);
+        u64 n = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
+        if (s->magic == SO_SNAPSHOT_MAGIC && n > sequence) { latest = s; sequence = n; }
+    }
+    if (!latest) return 0;
+    *seen = sequence;
+    if (latest->source == SO_KERNEL_TIME) return 0;
+    if (latest->phase != SO_SNAPSHOT_TRANSFER || latest->target != SO_KERNEL_TIME) {
+        j_append(J_MODULE_OWNER, latest, sizeof *latest);
+        return 1;
+    }
+    if (latest->debt_bytes != sizeof(struct so_module_debt) ||
+        latest->memory_bytes > SO_SNAPSHOT_SLOT_SIZE - sizeof *latest - latest->debt_bytes)
+        panic("peer snapshot size");
+    u32 length = sizeof *latest + latest->debt_bytes + latest->memory_bytes;
+    for (u32 offset = 0; offset < length;) {
+        u32 n = length - offset;
+        if (n > 4096) n = 4096;
+        memcpy(snapshot_chunk, &offset, 4);
+        memcpy(snapshot_chunk + 4, (const u8 *)latest + offset, n);
+        j_append(J_MODULE_DATA, snapshot_chunk, (u16)(n + 4));
+        offset += n;
+    }
+    if (__atomic_load_n(&latest->sequence, __ATOMIC_ACQUIRE) != sequence)
+        panic("peer changed frozen transfer");
+    j_append(J_MODULE_COMMIT, &sequence, sizeof sequence);
+    return 1;
+}
 
 void recorder_main(void)
 {
@@ -482,6 +647,9 @@ void recorder_main(void)
     u64 seen_timer = ctr->timer, seen_letter = ctr->letter_ipi, seen_wake = ctr->wake_ipi;
     u32 exec_apic = ptable->parts[SO_KERNEL_TIME].apic_ids[0];
     ho_lapic_timer(SO_VEC_TIMER, tps / SO_TICK_HZ, 1);
+    if (work_inflight && dispatch.cpu == 1) execute_work(&dispatch);
+    u64 work_tick = tick / SO_TICK_HZ;
+    u64 snapshot_seen = 0;
     for (;;) {
         irq_off();
         int appended = 0;
@@ -489,6 +657,7 @@ void recorder_main(void)
             WRITE_ONCE(halt_ack, 1);
             halt_forever();
         }
+        appended |= record_module_snapshot(&snapshot_seen);
         u64 t = ctr->timer;
         while (seen_timer != t) {
             seen_timer++;
@@ -546,6 +715,23 @@ void recorder_main(void)
             }
             if (consumed && ring_space_notice(r))
                 ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
+        }
+        if (work_inflight && __atomic_load_n(&completion_ready, __ATOMIC_ACQUIRE)) {
+            j_append(J_RESULT, &completed, sizeof completed);
+            completion_ready = 0;
+            work_inflight = 0;
+            appended = 1;
+        }
+        if (!work_inflight && tick / SO_TICK_HZ != work_tick) {
+            work_tick = tick / SO_TICK_HZ;
+            work_sequence++;
+            dispatch = (struct work){work_sequence, tick, 0, (u32)(work_sequence & 1), 0};
+            j_append(J_WORK, &dispatch, sizeof dispatch);
+            work_inflight = 1;
+            /* Execute from the committed dispatch, with completion itself
+               becoming another journal entry on the next recorder iteration. */
+            if (dispatch.cpu == 1) execute_work(&dispatch);
+            appended = 1;
         }
         if (appended)
             ho_send_ipi(exec_apic, SO_VEC_WAKE);

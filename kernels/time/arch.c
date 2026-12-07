@@ -42,6 +42,11 @@ int cpu_slot(void)
 
 void arch_cpu_init(void)
 {
+    /* Enable SSE2 and x87 with nearest-even rounding and gradual underflow. */
+    __asm__ volatile("mov %%cr0, %%rax; and $-13, %%rax; or $2, %%rax; mov %%rax, %%cr0;"
+                     "mov %%cr4, %%rax; or $0x600, %%rax; mov %%rax, %%cr4; fninit" ::: "rax", "memory");
+    u32 mxcsr = 0x1f80;
+    __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr));
     struct dtr g = {sizeof gdt - 1, (u64)gdt};
     __asm__ volatile("lgdt %0\n"
                      "pushq $0x08\n"
@@ -79,9 +84,14 @@ void isr_dispatch(struct frame *f)
     if (f->vec == SO_VEC_SPURIOUS)
         return;
     int s = cpu_slot();
-    if (f->vec == SO_VEC_TIMER)
+    if (f->vec == SO_VEC_TIMER) {
         cpu_ctr[s].timer++;
-    else if (f->vec == SO_VEC_LETTER)
+        /* Liveness remains visible while the executor is inside Wasm/replay. */
+        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0) {
+            volatile struct so_status *status = (void *)SO_STATUS_BASE;
+            status->beat++;
+        }
+    } else if (f->vec == SO_VEC_LETTER)
         cpu_ctr[s].letter_ipi++;
     else if (f->vec == SO_VEC_WAKE)
         cpu_ctr[s].wake_ipi++;

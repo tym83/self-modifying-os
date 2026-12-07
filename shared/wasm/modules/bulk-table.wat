@@ -1,0 +1,17 @@
+;; Bulk-memory's table operations do not require reference-typed values.
+(module
+  (type $result (func (result i32)))
+  (table 4 funcref)
+  (func $a (type $result) (i32.const 17))
+  (func $b (type $result) (i32.const 29))
+  (elem $values func $a $b)
+  (func (export "test") (result i32)
+    (table.init $values (i32.const 0) (i32.const 0) (i32.const 2))
+    (table.copy (i32.const 1) (i32.const 0) (i32.const 2))
+    (elem.drop $values)
+    (i32.add (call_indirect (type $result) (i32.const 1))
+             (call_indirect (type $result) (i32.const 2))))
+  (func (export "dropped") (result i32)
+    (elem.drop $values)
+    (table.init $values (i32.const 0) (i32.const 0) (i32.const 1))
+    (i32.const 0)))

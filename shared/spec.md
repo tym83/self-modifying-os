@@ -53,7 +53,8 @@ otherwise.
 | status page of kernel *k* | `0x50001000 + k*0x1000` | *k* | all |
 | ring *s*→*d*, producer part | see section 2 | *s* | *d* |
 | ring *s*→*d*, consumer page | see section 2 | *d* | *s* |
-| shared context area | `0x50100000`–`0x50180000` | all | all |
+| time snapshot slots | `0x50100000`–`0x50500000` | time | all |
+| graph snapshot slots | `0x50500000`–`0x50900000` | graph | all |
 | image store | `0x51000000`–`0x54000000` | leader at cold boot | all |
 
 Inside every partition the first megabyte is reserved for the handoff
@@ -239,10 +240,148 @@ without any format change. It must:
 6. Call privileged operations only through the embedded handoff blob,
    byte-identical to `shared/handoff/ACCEPTED` (invariant 2).
 
-## 6. Constants and layouts
+## 6. Module events
+
+Interface version 1 is the event ABI agreed in `docs/briefs/m05-events.md`.
+All integers are little-endian. Events and their fields have **4-byte**, not
+8-byte, alignment; u64 fields may start at an address divisible by 4 only.
+The generator's `struct name align 4` notation specifies this wire alignment
+explicitly. No machine pointer occurs in an event. An event is exactly its
+16-byte `so_event` header followed by the body below, without trailing bytes.
+`flags` must be zero. `time_ns` is the only clock available to a module:
+kernel monotonic nanoseconds, or logical journal nanoseconds on time.
+
+A string is `so_event_string` (u32 length), followed by exactly length bytes
+and zero padding to the next multiple of four. Strings are byte sequences,
+not NUL-terminated text. A vector is a u32 count followed by that many
+elements. Decoders check every length and addition against the event length
+before reading; unknown kinds, nonzero flags and invalid lengths are errors.
+
+| Kind | Body, in order |
+|---|---|
+| `EVENT_START` (1) | `so_event_start_prefix`; argument strings; `so_event_start_tail`; environment string pairs |
+| `EVENT_LETTER` (2) | `so_event_letter`; payload bytes and string padding |
+| `EVENT_SPACE` (3) | `so_event_space` |
+| `EVENT_TIMER` (4) | `so_event_timer` |
+| `EVENT_ANSWER` (5) | `so_event_answer`; answer bytes and string padding |
+| `EVENT_PRESENCE` (6) | `so_event_presence` |
+| `EVENT_CONTINUE` (7) | no body |
+
+The start prefix contains interface version and argument count. Its tail
+starts immediately after the last padded argument and contains run count,
+round budget (default 10000), memory limit in 64-KiB pages, absence period
+(5000000000 ns), seed, wall-clock base, and environment pair count. Each pair
+is a name string then a value string. The host supplies `AMAE_CLOCK`,
+`AMAE_FATE` and `AMAE_DETERMINISTIC`. Unknown interface versions are refused
+before starting the module. The memory limit bounds both initial memory and
+subsequent growth; migration retains this original limit. Continue carries
+no budget: the start event supplies it. Presence state is 0 absent or 1 back,
+derived by the host from heartbeat observations. Letter payloads are at most
+4096 bytes; letter kind 1 is Amae. Instance IDs are u32; milestone 0.5 uses
+the kernel IDs for the single instance hosted by each kernel.
+
+Required exports: `memory`, `amae_init()->i32`, `amae_alloc(i32)->i32`, and
+`amae_step(i32,i32)->i32`. The host allocates the event buffer through
+`amae_alloc`, checks the returned unsigned address and complete length against
+linear memory, copies the event, and calls `amae_step`. Return 0 means all
+souls wait; 1 requests another continue event; 2..255 are errors (3 is stack
+drift); 256 plus an exit code terminates the instance. The module checks its
+own stack pointer at call boundaries. Its only mutable global is that stack
+pointer, restored to its initial value between calls. Application state lives
+in linear memory, so a snapshot contains memory and its size, not Wasm globals
+or engine-specific stacks. Engine instruction conformance modules need not
+be migratable Amae applications.
+
+Only these function imports from `amae` are permitted; all unspecified
+scalars below are i32, pointers are offsets in linear memory:
+
+| Import | Signature and result |
+|---|---|
+| `letter_send` | `(to, kind, ptr, len)->i32`: 1 sent, 0 full, negative error; a space event follows a full result |
+| `timer_set` | `(deadline_ns:i64)->i32`: 0 armed, negative error; timer event carries the original deadline |
+| `lineage_read` | `(request, generation)->i32`: 0 accepted, negative error |
+| `lineage_write` | `(request, ptr, len)->i32`: 0 accepted, negative error |
+| `slot_stop` | `(request, slot)->i32`: 0 accepted, negative error |
+| `slot_start` | `(request, slot, generation)->i32`: 0 accepted, negative error |
+| `console` | `(stream, ptr, len)->void`: stream 1 says, 2 complains, 3 logs |
+
+Lineage/slot operations are asynchronous. Accepted requests remain host debt
+until an answer event with the same request ID is delivered. At milestone 0.5
+their answer string is four bytes: the little-endian signed status -38
+(`AMAE_ENOSYS`, not available yet). This is a real queued answer, never an
+immediate synthetic answer inside the module. Outstanding request IDs must
+be unique. Negative import errors -22 (invalid argument), -12 (no memory)
+and -11 (queue capacity) do not accept a request. Armed timers, unanswered
+requests and undelivered letters move with the memory snapshot. Each accepted
+debt is consumed exactly once by its corresponding step; a snapshot is taken
+only between steps and includes the resulting host debt.
+
+Writable mappings outside a private partition are restricted to shared regions
+for which the partition table names the kernel as writer (`KERNEL_ALL` grants
+each kernel write permission). Other readers map read-only. The partition
+table itself follows its current leader writer rule. No other page outside
+the partition is writable. Acceptance checks the permissions declared by the
+table, including status, producer/consumer ring pages and context.
+
+## 7. Module snapshots
+
+The context area contains two alternating 2-MiB snapshot slots per running
+kernel. Its two halves are separate partition-table regions, each with one
+writer. Peers read those regions read-only. A slot begins with `so_snapshot`,
+followed immediately by `so_module_debt`, then all linear-memory bytes. Unused
+slot bytes are not part of the snapshot. `module_id` identifies an exact binary
+in the boot-image registry (FNV-1a-64 of its bytes); an unknown binary is refused
+before restore. Engine pointers, stacks and compiled code never cross.
+`launch_mode` is acceptance orchestration metadata: 0 uninterrupted, 1 planned
+moves, 2 successor exercise.
+
+`sequence` is the publication word. The writer clears it before reusing its
+older slot, copies the complete body, writes the header and checksum, and
+publishes a nonzero increasing sequence with release ordering. Readers acquire
+the sequence before and after copying and reject a changed sequence or bad
+checksum. The other slot remains valid if the writer halts during publication.
+The checksum is FNV-1a-64 over the debt and memory bytes. It detects torn or
+damaged transport; acceptance additionally hashes complete memory on the host.
+
+`phase` is 1 for a checkpoint owned by `source`, 2 for a transfer to `target`,
+and 3 for a completed run. A transfer is published only between steps, after
+which its source executes no further steps. The recipient restores the memory
+size, memory and debt before its next step, without calling `amae_init` on the
+restored state. The successor may claim the last committed checkpoint only
+after stopping the source CPUs through the existing handoff protocol. The
+resumed source observes the newer recipient publication and does not duplicate
+the program. Loss after a halt is bounded by work since the last committed
+checkpoint; a transfer has no such loss.
+
+The debt layout contains no machine pointers. Counts delimit the live prefixes
+of its queues; timers hold absolute event-clock deadlines, requests retain
+their IDs, and letters retain their peer, kind and payload. Completion removes
+debt only after its event step succeeds. The maximum accepted memory quota for
+this transport is the slot size minus its header and debt, rounded down to
+WebAssembly pages; a larger launch is refused before executing the module.
+
+## 8. Constants and layouts
 
 ```selfos-spec
 const SPEC_VERSION = 1
+const AMAE_INTERFACE_VERSION = 1
+const AMAE_DEFAULT_BUDGET = 10000
+const AMAE_ABSENCE_NS = 5000000000
+const AMAE_ENOSYS = 38
+const AMAE_EINVAL = 22
+const AMAE_ENOMEM = 12
+const AMAE_EAGAIN = 11
+const AMAE_WAIT = 0
+const AMAE_MORE = 1
+const AMAE_STACK_DRIFT = 3
+const AMAE_EXIT_BASE = 256
+const EVENT_START = 1
+const EVENT_LETTER = 2
+const EVENT_SPACE = 3
+const EVENT_TIMER = 4
+const EVENT_ANSWER = 5
+const EVENT_PRESENCE = 6
+const EVENT_CONTINUE = 7
 const KERNEL_TIME = 0
 const KERNEL_GRAPH = 1
 const KERNEL_TABLE = 2
@@ -278,7 +417,13 @@ const RING_DATA_OFFSET = 0x1000
 const RING_DATA_SIZE = 0x10000
 const RING_CONS_OFFSET = 0x11000
 const CONTEXT_BASE = 0x50100000
-const CONTEXT_SIZE = 0x80000
+const CONTEXT_SIZE = 0x800000
+const SNAPSHOT_SLOT_SIZE = 0x200000
+const SNAPSHOT_MAGIC = 0x3150414e53414d41
+const SNAPSHOT_CHECKPOINT = 1
+const SNAPSHOT_TRANSFER = 2
+const SNAPSHOT_DONE = 3
+const MODULE_QUEUE = 16
 const IMAGES_BASE = 0x51000000
 const IMAGES_SIZE = 0x03000000
 
@@ -357,6 +502,100 @@ const HANDOFF_FN_LAPIC_TIMER_COUNT = 0x20
 const HANDOFF_FN_SEND_IPI = 0x28
 const HANDOFF_FN_STOP_CPUS = 0x30
 const HANDOFF_FN_START_PARTITION = 0x38
+
+struct so_module_letter {
+  u32 peer
+  u32 kind
+  u32 length
+  u8[4096] bytes
+}
+
+struct so_module_request {
+  u32 id
+  u32 operation
+  u32 argument
+}
+
+struct so_module_debt {
+  u64 now
+  u64[16] timers
+  u32 timer_count
+  u32 request_count
+  u32 in_count
+  u32 out_count
+  u32 more
+  u32 blocked_peer
+  u32 blocked
+  u32 presence_mask
+  so_module_request[16] requests
+  so_module_letter[16] incoming
+  so_module_letter[16] outgoing
+}
+
+struct so_snapshot {
+  u64 magic
+  u64 sequence
+  u64 run
+  u32 source
+  u32 target
+  u32 steps
+  u32 limit
+  u32 memory_bytes
+  u32 debt_bytes
+  u32 phase
+  u32 launch_mode
+  u64 checksum
+  u64 module_id
+}
+
+struct so_event align 4 {
+  u32 kind
+  u32 flags
+  u64 time_ns
+}
+
+struct so_event_string align 4 {
+  u32 length
+}
+
+struct so_event_start_prefix align 4 {
+  u32 interface_version
+  u32 argument_count
+}
+
+struct so_event_start_tail align 4 {
+  u32 run_count
+  u32 round_budget
+  u32 memory_limit_pages
+  u64 absence_ns
+  u64 seed
+  u64 wall_clock_ns
+  u32 environment_count
+}
+
+struct so_event_letter align 4 {
+  u32 sender
+  u32 kind
+  u32 length
+}
+
+struct so_event_space align 4 {
+  u32 instance
+}
+
+struct so_event_timer align 4 {
+  u64 deadline_ns
+}
+
+struct so_event_answer align 4 {
+  u32 request
+  u32 length
+}
+
+struct so_event_presence align 4 {
+  u32 instance
+  u32 state
+}
 
 struct so_partition {
   u8 kernel

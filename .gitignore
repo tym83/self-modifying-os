@@ -1,3 +1,4 @@
 .review/
 build/
+deps/
 SESSION_LOG.md

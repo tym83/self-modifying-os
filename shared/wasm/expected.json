@@ -1,0 +1,740 @@
+{
+  "schema_version": 1,
+  "toolchain": {
+    "wabt": "1.0.36",
+    "wasm3": "0.9.2",
+    "iwasm": "2.2.0"
+  },
+  "stack_bytes": 262144,
+  "timeout_seconds": 15,
+  "modules": [
+    {
+      "file": "modules/bulk-table.wat",
+      "cases": [
+        {"export":"test","args":[],"outcome":"ok","returns":[{"type":"i32","value":46}]},
+        {"export":"dropped","args":[],"outcome":"trap","trap":"table-out-of-bounds"}
+      ]
+    },
+    {
+      "file": "modules/f64-bits.wat",
+      "spec": ["f64.wast", "conversions.wast"],
+      "cases": [
+        {"export":"add","args":["0x3ff0000000000000","0x3ca0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff0000000000000"}]},
+        {"export":"add","args":["0x3ff0000000000001","0x3ca0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff0000000000002"}]},
+        {"export":"add","args":["0x0000000000000001","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"add","args":["0x000fffffffffffff","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0010000000000000"}]},
+        {"export":"add","args":["0x7fefffffffffffff","0x7fefffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0x7ff0000000000000"}]},
+        {"export":"sub","args":["0x3ff0000000000001","0x3ff0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3cb0000000000000"}]},
+        {"export":"sub","args":["0x0000000000000002","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000001"}]},
+        {"export":"sub","args":["0x0010000000000000","0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x000fffffffffffff"}]},
+        {"export":"mul","args":["0x3ff8000000000000","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x4008000000000000"}]},
+        {"export":"mul","args":["0x0000000000000001","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"mul","args":["0x0000000000000003","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"mul","args":["0x0010000000000000","0x3fe0000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0008000000000000"}]},
+        {"export":"div","args":["0x3ff0000000000000","0x4008000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3fd5555555555555"}]},
+        {"export":"div","args":["0x0000000000000003","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000002"}]},
+        {"export":"div","args":["0x0010000000000000","0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0008000000000000"}]},
+        {"export":"sqrt","args":["0x4000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x3ff6a09e667f3bcd"}]},
+        {"export":"sqrt","args":["0x0000000000000001"],"outcome":"ok","returns":[{"type":"i64","value":"0x1e60000000000000"}]},
+        {"export":"sqrt","args":["0x0010000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x2000000000000000"}]},
+        {"export":"sqrt","args":["0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"min","args":["0x0000000000000000","0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"min","args":["0x8000000000000000","0x0000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x8000000000000000"}]},
+        {"export":"max","args":["0x0000000000000000","0x8000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"max","args":["0x8000000000000000","0x0000000000000000"],"outcome":"ok","returns":[{"type":"i64","value":"0x0000000000000000"}]},
+        {"export":"nan","args":["0xbff0000000000000"],"outcome":"ok","returns":[{"type":"i32","value":"0x00000001"}]},
+        {"export":"nan","args":["0x7ff8000000001234"],"outcome":"ok","returns":[{"type":"i32","value":"0x00000001"}]},
+        {"export":"i32_s","args":["0x41dfffffffc00000"],"outcome":"ok","returns":[{"type":"i32","value":"0x7fffffff"}]},
+        {"export":"i32_s","args":["0x41e0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i32_u","args":["0x41efffffffe00000"],"outcome":"ok","returns":[{"type":"i32","value":"0xffffffff"}]},
+        {"export":"i32_u","args":["0x41f0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i64_s","args":["0x43dfffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0x7ffffffffffffc00"}]},
+        {"export":"i64_s","args":["0x43e0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i64_u","args":["0x43efffffffffffff"],"outcome":"ok","returns":[{"type":"i64","value":"0xfffffffffffff800"}]},
+        {"export":"i64_u","args":["0x43f0000000000000"],"outcome":"trap","trap":"integer-overflow"},
+        {"export":"i32_s","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i32_u","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i64_s","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"},
+        {"export":"i64_u","args":["0x7ff8000000000000"],"outcome":"trap","trap":"invalid-conversion-to-integer"}
+      ]
+    },
+    {
+      "file": "modules/bulk-copy.wat",
+      "cases": [
+        {
+          "export": "right",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1701077858
+            }
+          ]
+        },
+        {
+          "export": "left",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1701077858
+            }
+          ]
+        },
+        {
+          "export": "empty",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "source_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "destination_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "empty_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "wrap_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        }
+      ],
+      "spec": [
+        "memory_copy.wast"
+      ]
+    },
+    {
+      "file": "modules/bulk-fill.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": -1414812757
+            }
+          ]
+        },
+        {
+          "export": "empty",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "empty_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "wrap_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        }
+      ],
+      "spec": [
+        "memory_fill.wast"
+      ]
+    },
+    {
+      "file": "modules/bulk-init-drop.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1145258561
+            }
+          ]
+        },
+        {
+          "export": "source_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "destination_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "dropped",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "empty_source_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "empty_destination_oob",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        }
+      ],
+      "spec": [
+        "bulk.wast",
+        "memory_init.wast"
+      ],
+      "require_datacount": true
+    },
+    {
+      "file": "modules/reject-datacount-missing.wat",
+      "cases": [],
+      "outcome": "reject",
+      "mutation": "missing",
+      "spec": [
+        "bulk.wast"
+      ]
+    },
+    {
+      "file": "modules/reject-datacount-wrong-count.wat",
+      "cases": [],
+      "outcome": "reject",
+      "mutation": "wrong-count",
+      "spec": [
+        "bulk.wast"
+      ]
+    },
+    {
+      "file": "modules/reject-datacount-after-code.wat",
+      "cases": [],
+      "outcome": "reject",
+      "mutation": "after-code",
+      "spec": [
+        "bulk.wast"
+      ]
+    },
+    {
+      "file": "modules/reject-datacount-duplicate.wat",
+      "cases": [],
+      "outcome": "reject",
+      "mutation": "duplicate",
+      "spec": [
+        "bulk.wast"
+      ]
+    },
+    {
+      "file": "modules/call-depth.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [
+            1023
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1024
+            }
+          ]
+        }
+      ],
+      "spec": [
+        "call.wast"
+      ]
+    },
+    {
+      "file": "modules/call-runaway.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "stack-exhaustion"
+        }
+      ],
+      "spec": [
+        "call.wast"
+      ]
+    },
+    {
+      "file": "modules/value-stack.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [
+            64,
+            1
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i64",
+              "value": 8192
+            }
+          ]
+        }
+      ],
+      "spec": [
+        "call.wast"
+      ]
+    },
+    {
+      "file": "modules/memory-grow.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [
+            2
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ],
+          "memory_limit_pages": 2
+        },
+        {
+          "export": "test",
+          "args": [
+            3
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ],
+          "memory_limit_pages": 3
+        }
+      ],
+      "spec": [
+        "memory_grow.wast"
+      ]
+    },
+    {
+      "file": "modules/mutable-globals.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 18
+            }
+          ]
+        }
+      ],
+      "spec": [
+        "global.wast"
+      ]
+    },
+    {
+      "file": "modules/i32-div-zero.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "integer-divide-by-zero"
+        }
+      ],
+      "spec": [
+        "i32.wast"
+      ]
+    },
+    {
+      "file": "modules/i64-div-zero.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "integer-divide-by-zero"
+        }
+      ],
+      "spec": [
+        "i64.wast"
+      ]
+    },
+    {
+      "file": "modules/i32-div-overflow.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "integer-overflow"
+        }
+      ],
+      "spec": [
+        "i32.wast"
+      ]
+    },
+    {
+      "file": "modules/i64-div-overflow.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "integer-overflow"
+        }
+      ],
+      "spec": [
+        "i64.wast"
+      ]
+    },
+    {
+      "file": "modules/unreachable.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "unreachable"
+        }
+      ],
+      "spec": [
+        "unreachable.wast"
+      ]
+    },
+    {
+      "file": "modules/memory-bounds.wat",
+      "cases": [
+        {
+          "export": "load",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "store",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        },
+        {
+          "export": "wrap",
+          "args": [],
+          "outcome": "trap",
+          "trap": "memory-out-of-bounds"
+        }
+      ],
+      "spec": [
+        "load.wast",
+        "store.wast"
+      ]
+    },
+    {
+      "file": "modules/indirect-type.wat",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "trap",
+          "trap": "indirect-call-type-mismatch"
+        }
+      ],
+      "spec": [
+        "call_indirect.wast"
+      ]
+    },
+    {
+      "file": "modules/nan.wat",
+      "cases": [
+        {
+          "export": "f32_canonical",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "f64_canonical",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "payload",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "neg",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "export": "unordered",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "spec": [
+        "float_exprs.wast",
+        "f32_bitwise.wast",
+        "f64_bitwise.wast"
+      ]
+    },
+    {
+      "file": "modules/reject-sign-extension.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "sign-extension"
+    },
+    {
+      "file": "modules/reject-saturating-float-to-int.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "saturating-float-to-int"
+    },
+    {
+      "file": "modules/reject-multi-value.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "multi-value"
+    },
+    {
+      "file": "modules/reject-reference-types.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "reference-types"
+    },
+    {
+      "file": "modules/reject-simd.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "simd"
+    },
+    {
+      "file": "modules/reject-threads.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "threads"
+    },
+    {
+      "file": "modules/reject-exceptions.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "exceptions"
+    },
+    {
+      "file": "modules/reject-tail-call.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "tail-call"
+    },
+    {
+      "file": "modules/reject-memory64.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "memory64"
+    },
+    {
+      "file": "modules/reject-multi-memory.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "multi-memory"
+    },
+    {
+      "file": "modules/reject-extended-const.wat",
+      "cases": [],
+      "outcome": "reject",
+      "feature": "extended-const"
+    },
+    {
+      "file": "modules/abi-echo.wat",
+      "fixture": "abi-host",
+      "cases": [
+        {
+          "export": "test",
+          "args": [],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i32",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "abi": {
+        "native_records": [
+          "import 1 4294967297 0 0 0 0",
+          "import 2 1 7 0 0 0",
+          "import 3 2 4096 4 0 0",
+          "import 4 3 2 0 0 0",
+          "import 5 4 2 7 0 0",
+          "init 0",
+          "answer 1 0", "answer 2 0", "answer 3 0", "answer 4 0",
+          "continue 1", "continue 0",
+          "console 1 5 68656c6c6f",
+          "import 6 1 92 5 0 0",
+          "import 0 7 1 92 5 1",
+          "letter 0", "debt 1 4294967297 0 1",
+          "send 7 1 5 68656c6c6f", "state 30 2"
+        ],
+        "exports": {
+          "memory": "memory",
+          "amae_init": "()->i32",
+          "amae_alloc": "(i32)->i32",
+          "amae_step": "(i32,i32)->i32"
+        },
+        "imports": {
+          "letter_send": "(i32,i32,i32,i32)->i32",
+          "timer_set": "(i64)->i32",
+          "lineage_read": "(i32,i32)->i32",
+          "lineage_write": "(i32,i32,i32)->i32",
+          "slot_stop": "(i32,i32)->i32",
+          "slot_start": "(i32,i32,i32)->i32",
+          "console": "(i32,i32,i32)->()"
+        },
+        "module": "amae",
+        "returns": {
+          "amae_init": 0,
+          "amae_alloc": 64,
+          "amae_step": 0
+        },
+        "host_returns": {
+          "timer_set": 0,
+          "lineage_read": 0,
+          "lineage_write": 0,
+          "slot_stop": 0,
+          "slot_start": 0,
+          "letter_send": 1
+        },
+        "events": [
+          {
+            "name": "console",
+            "args": [
+              1,
+              92,
+              5
+            ],
+            "bytes_hex": "68656c6c6f"
+          },
+          {
+            "name": "letter_send",
+            "args": [
+              7,
+              1,
+              92,
+              5
+            ],
+            "bytes_hex": "68656c6c6f"
+          }
+        ]
+      }
+    },
+    {
+      "file": "modules/snapshot.wat",
+      "cases": [
+        {
+          "export": "checkpoint",
+          "args": [
+            3
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i64",
+              "value": 180388626435
+            }
+          ]
+        },
+        {
+          "export": "checkpoint",
+          "args": [
+            4
+          ],
+          "outcome": "ok",
+          "returns": [
+            {
+              "type": "i64",
+              "value": 300647710724
+            }
+          ]
+        }
+      ],
+      "snapshot": {
+        "steps_before": 3,
+        "pages": 1,
+        "live_bytes": 8,
+        "tail_byte": 0,
+        "next_step_return": 0,
+        "next_state": 300647710724,
+        "cross_engine_required": true
+      }
+    }
+  ]
+}
