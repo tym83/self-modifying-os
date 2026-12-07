@@ -1,4 +1,6 @@
-/* Migration exercise driver. Scheduling is supplied by each kernel. */
+/* Migration exercise driver. Scheduling is supplied by each kernel.
+   JOB_KERNEL is the kernel ID of the host (a run-time value in graph, which
+   also runs as graph-b); JOB_TIME is 1 only in the time kernel. */
 struct module_job {
     struct amae_host host;
     uint64_t run, sequence, module_id;
@@ -8,7 +10,7 @@ struct module_job {
 static struct module_job job;
 static uint32_t job_presence(void)
 {
-#if JOB_KERNEL == 0
+#if JOB_TIME
     return module_hears;
 #else
     const volatile struct so_status *status = (const void *)(uintptr_t)(SO_STATUS_BASE + JOB_KERNEL * 4096);
@@ -16,12 +18,26 @@ static uint32_t job_presence(void)
 #endif
 }
 
-static uint64_t snapshot_checksum(const void *bytes, uint32_t length)
+static uint64_t snapshot_continue(uint64_t hash, const void *bytes, uint32_t length)
 {
     const uint8_t *p = bytes;
-    uint64_t hash = UINT64_C(14695981039346656037);
     while (length--) hash = (hash ^ *p++) * UINT64_C(1099511628211);
     return hash;
+}
+static uint64_t snapshot_checksum(const void *bytes, uint32_t length)
+{
+    return snapshot_continue(UINT64_C(14695981039346656037), bytes, length);
+}
+/* The migration target: the next running partition after this kernel, in
+   kernel-ID order (spec section 7). */
+static uint32_t job_next_kernel(void)
+{
+    const struct so_ptable *table = (const void *)(uintptr_t)SO_PTABLE_ADDR;
+    for (uint32_t step = 1; step < SO_KERNEL_COUNT; step++) {
+        uint32_t k = (JOB_KERNEL + step) % SO_KERNEL_COUNT;
+        if (table->parts[k].state == SO_PART_RUNNING) return k;
+    }
+    return JOB_KERNEL;
 }
 static int job_binary(uint64_t id, const uint8_t **bytes, uint32_t *length)
 {
@@ -44,22 +60,20 @@ static const struct so_snapshot *snapshot_newest(void)
 {
     const struct so_snapshot *best = 0;
     uint64_t sequence = 0;
-    for (unsigned k = 0; k < 2; k++) for (unsigned i = 0; i < 2; i++) {
+    for (unsigned k = 0; k < SO_KERNEL_COUNT; k++) for (unsigned i = 0; i < 2; i++) {
         const struct so_snapshot *s = snapshot_slot(k, i);
         uint64_t n = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
         if (n && n > sequence && s->magic == SO_SNAPSHOT_MAGIC) { best = s; sequence = n; }
     }
     return best;
 }
-static int snapshot_valid(const struct so_snapshot *s, uint64_t sequence)
+/* Header plausibility only; the checksum is checked over the private copy. */
+static int snapshot_header_valid(const struct so_snapshot *s)
 {
-    if (!s || s->source > 1 || s->target > 1 || !s->memory_bytes ||
-        (s->memory_bytes & 65535) || s->debt_bytes != sizeof(struct amae_debt) ||
-        s->memory_bytes > SO_SNAPSHOT_SLOT_SIZE - sizeof *s - s->debt_bytes ||
-        s->memory_bytes / 65536 > s->limit) return 0;
-    uint64_t checksum = snapshot_checksum(s + 1, s->debt_bytes + s->memory_bytes);
-    return checksum == s->checksum &&
-        __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE) == sequence;
+    return s->magic == SO_SNAPSHOT_MAGIC && s->source < SO_KERNEL_COUNT && s->target < SO_KERNEL_COUNT &&
+        s->memory_bytes && !(s->memory_bytes & 65535) && s->debt_bytes == sizeof(struct amae_debt) &&
+        s->memory_bytes <= SO_SNAPSHOT_SLOT_SIZE - sizeof *s - s->debt_bytes &&
+        s->memory_bytes / 65536 <= s->limit;
 }
 static void job_publish(uint32_t phase, uint32_t target)
 {
@@ -86,24 +100,37 @@ static void job_publish(uint32_t phase, uint32_t target)
         JOB_KERNEL, job.run, sequence, job.steps, phase, target, (uint64_t)(uintptr_t)s,
         size, job.host.debt.timer_count, job.host.debt.request_count, job.host.debt.in_count);
 }
-static void job_restore(const struct so_snapshot *s)
+/* Acquire the sequence, copy header, debt and memory into the new instance,
+   check the checksum over that private copy and acquire the sequence again;
+   a changed sequence or a bad checksum discards the copy (spec section 7). */
+static void job_restore(const struct so_snapshot *live)
 {
-    uint64_t sequence = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
-    if (!snapshot_valid(s, sequence)) JOB_FATAL("snapshot invalid");
-    const uint8_t *binary;
-    uint32_t binary_size;
-    if (job_binary(s->module_id, &binary, &binary_size)) JOB_FATAL("snapshot module not in boot image");
-    job_close(&job.host);
-    memset(&job, 0, sizeof job);
-    job.limit = s->limit;
-    if (job_open(&job.host, job.limit, binary, binary_size)) JOB_FATAL("module restore allocation");
-    if (job_resize(&job.host, s->memory_bytes)) JOB_FATAL("module restore memory size");
-    uint32_t size;
-    uint8_t *memory = job.host.memory(job.host.engine, &size);
-    if (size != s->memory_bytes) JOB_FATAL("module restore memory mismatch");
-    memcpy(&job.host.debt, s + 1, sizeof job.host.debt);
-    memcpy(memory, (const uint8_t *)(s + 1) + sizeof job.host.debt, size);
-    if (__atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE) != sequence) JOB_FATAL("snapshot changed during restore");
+    struct so_snapshot header;
+    uint64_t sequence = 0;
+    uint8_t *memory = 0;
+    uint32_t size = 0;
+    int attempt;
+    for (attempt = 0; attempt < 3; attempt++) {
+        sequence = __atomic_load_n(&live->sequence, __ATOMIC_ACQUIRE);
+        memcpy(&header, live, sizeof header);
+        if (!sequence || header.sequence != sequence || !snapshot_header_valid(&header)) continue;
+        const uint8_t *binary;
+        uint32_t binary_size;
+        if (job_binary(header.module_id, &binary, &binary_size)) JOB_FATAL("snapshot module not in boot image");
+        job_close(&job.host);
+        memset(&job, 0, sizeof job);
+        job.limit = header.limit;
+        if (job_open(&job.host, job.limit, binary, binary_size)) JOB_FATAL("module restore allocation");
+        if (job_resize(&job.host, header.memory_bytes)) JOB_FATAL("module restore memory size");
+        memory = job.host.memory(job.host.engine, &size);
+        if (size != header.memory_bytes) JOB_FATAL("module restore memory mismatch");
+        memcpy(&job.host.debt, live + 1, sizeof job.host.debt);
+        memcpy(memory, (const uint8_t *)(live + 1) + sizeof job.host.debt, size);
+        uint64_t checksum = snapshot_continue(snapshot_checksum(&job.host.debt, sizeof job.host.debt), memory, size);
+        if (checksum == header.checksum && __atomic_load_n(&live->sequence, __ATOMIC_ACQUIRE) == sequence) break;
+    }
+    if (attempt == 3) JOB_FATAL("snapshot unreadable: changed or damaged during three copies");
+    const struct so_snapshot *s = &header;
     if (job.host.debt.timer_count > AMAE_QUEUE || job.host.debt.request_count > AMAE_QUEUE ||
         job.host.debt.in_count > AMAE_QUEUE || job.host.debt.out_count > AMAE_QUEUE)
         JOB_FATAL("snapshot queue counts");
@@ -178,7 +205,7 @@ static uint64_t job_work(unsigned operation, uint64_t now)
         job_begin(operation == 8 ? 2 : operation == 3, now);
         return 0;
     }
-#if JOB_KERNEL != 0
+#if !JOB_TIME
     const struct so_snapshot *latest = snapshot_newest();
     if (latest && latest->sequence > job.sequence && latest->phase != SO_SNAPSHOT_DONE) {
         int transfer = latest->phase == SO_SNAPSHOT_TRANSFER && latest->target == JOB_KERNEL;
@@ -221,7 +248,7 @@ static uint64_t job_work(unsigned operation, uint64_t now)
     }
     if (job.mode && previous != job.steps &&
         ((JOB_KERNEL == 0 && job.mode == 1 && job.steps == 1000) || (JOB_KERNEL == 1 && job.steps == 2000))) {
-        job_publish(SO_SNAPSHOT_TRANSFER, 1 - JOB_KERNEL);
+        job_publish(SO_SNAPSHOT_TRANSFER, job_next_kernel());
         job.active = 0;
     } else if (previous != job.steps && job.steps % 100 == 0) {
         job_publish(SO_SNAPSHOT_CHECKPOINT, JOB_KERNEL);

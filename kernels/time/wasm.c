@@ -120,6 +120,7 @@ static int job_resize(struct amae_host *h, uint32_t size)
     return ResizeMemory(m->runtime, m->module->memories[0], size / 65536) ? -1 : 0;
 }
 #define JOB_KERNEL 0u
+#define JOB_TIME 1
 #define JOB_FATAL panic
 #define JOB_REPORT kprintf
 #define JOB_REPLAY module_replay

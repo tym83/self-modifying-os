@@ -39,6 +39,8 @@ struct graph_services {
     uint64_t (*cpu)(void);
     uint64_t (*clock_ns)(void);
     uintptr_t stack_bottom[2];
+    uint64_t kernel; /* 1: graph, 2: the interim graph-b (spec section 13) */
 };
 extern struct graph_services *graph_host;
+#define KNAME (graph_host->kernel == 1 ? "graph" : "graph-b")
 #endif

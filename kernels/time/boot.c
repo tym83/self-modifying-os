@@ -203,7 +203,7 @@ static i32 start_partition(u8 kernel, u32 gen)
     }
     char cpus[32];
     print_cpus(p, cpus);
-    kprintf("START kernel=%s gen=%u cpus=%s rc=%d\n", kernel == SO_KERNEL_GRAPH ? "graph" : "table", gen, cpus, rc);
+    kprintf("START kernel=%s gen=%u cpus=%s rc=%d\n", kernel == SO_KERNEL_GRAPH ? "graph" : "graph-b", gen, cpus, rc);
     return rc;
 }
 
@@ -276,7 +276,15 @@ void time_cold_main(u32 magic, u64 mbi)
         if (!str_eq_prefix(s, "image "))
             continue;
         s += 6;
-        u8 k = str_eq_prefix(s, "time ") ? SO_KERNEL_TIME : str_eq_prefix(s, "graph ") ? SO_KERNEL_GRAPH : SO_KERNEL_TABLE;
+        u8 k;
+        if (str_eq_prefix(s, "time "))
+            k = SO_KERNEL_TIME;
+        else if (str_eq_prefix(s, "graph "))
+            k = SO_KERNEL_GRAPH;
+        else if (str_eq_prefix(s, "graphb "))
+            k = SO_KERNEL_TABLE; /* the interim third kernel, spec section 13 */
+        else
+            panic("unknown kernel in an image module string");
         while (*s && *s != ' ')
             s++;
         u32 gen = parse_uint(s + 1);
@@ -313,7 +321,10 @@ void time_cold_main(u32 magic, u64 mbi)
     for (u8 k = 0; k < 3; k++) {
         struct so_partition *p = &pt.parts[k];
         p->kernel = k;
-        p->state = k == SO_KERNEL_TIME ? SO_PART_RUNNING : k == SO_KERNEL_TABLE ? SO_PART_EMPTY : SO_PART_STOPPED;
+        p->state = k == SO_KERNEL_TIME ? SO_PART_RUNNING : SO_PART_EMPTY;
+        for (unsigned i = 0; i < pt.nimage; i++)
+            if (k != SO_KERNEL_TIME && pt.images[i].kernel == k)
+                p->state = SO_PART_STOPPED;
         p->ncpus = 2;
         p->apic_ids[0] = apics[2 * k];
         p->apic_ids[1] = apics[2 * k + 1];
@@ -339,9 +350,9 @@ void time_cold_main(u32 magic, u64 mbi)
             add_region(&pt, SO_REGION_RING_PRODUCER, s, (u8)(1u << d), s, d, ra, SO_RING_CONS_OFFSET);
             add_region(&pt, SO_REGION_RING_CONSUMER, d, (u8)(1u << s), s, d, ra + SO_RING_CONS_OFFSET, 0x1000);
         }
-    for (u8 k = 0; k < 2; k++)
+    for (u8 k = 0; k < 3; k++)
         add_region(&pt, SO_REGION_CONTEXT, k, 7, k, k,
-                   SO_CONTEXT_BASE + k * (SO_CONTEXT_SIZE / 2), SO_CONTEXT_SIZE / 2);
+                   SO_CONTEXT_BASE + k * 2ull * SO_SNAPSHOT_SLOT_SIZE, 2ull * SO_SNAPSHOT_SLOT_SIZE);
     add_region(&pt, SO_REGION_IMAGES, SO_KERNEL_NONE, 7, 0, 0, SO_IMAGES_BASE, SO_IMAGES_SIZE);
     add_region(&pt, SO_REGION_LOWPAGES, SO_KERNEL_NONE, 0, 0, 0, SO_TRAMP_BASE, SO_PARK_PAGE + 0x1000 - SO_TRAMP_BASE);
     add_region(&pt, SO_REGION_LAPIC, SO_KERNEL_ALL, 7, 0, 0, lapic_addr, 0x1000);
@@ -400,8 +411,17 @@ void boot_start_others(void)
     if (rc != 1)
         panic("recorder CPU did not start");
     start_partition(SO_KERNEL_GRAPH, 1);
-    kprintf("EMPTY kernel=table cpus=%u,%u reserved for the third kernel\n", ptable->parts[SO_KERNEL_TABLE].apic_ids[0],
-            ptable->parts[SO_KERNEL_TABLE].apic_ids[1]);
+    /* the third partition runs the interim graph-b when the loader gave its
+       image (spec section 13), otherwise it stays empty */
+    const struct so_image *third = 0;
+    for (unsigned i = 0; i < ptable->nimage; i++)
+        if (ptable->images[i].kernel == SO_KERNEL_TABLE && (!third || ptable->images[i].generation < third->generation))
+            third = &ptable->images[i];
+    if (third)
+        start_partition(SO_KERNEL_TABLE, third->generation);
+    else
+        kprintf("EMPTY kernel=table cpus=%u,%u reserved for the third kernel\n",
+                ptable->parts[SO_KERNEL_TABLE].apic_ids[0], ptable->parts[SO_KERNEL_TABLE].apic_ids[1]);
 }
 
 static volatile u32 recorder_go;

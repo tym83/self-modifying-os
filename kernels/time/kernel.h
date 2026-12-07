@@ -85,6 +85,7 @@ struct cpu_counters {
     volatile u64 wake_ipi;
 };
 extern struct cpu_counters cpu_ctr[2];
+extern volatile u64 heartbeat_step_tick;
 int cpu_slot(void);
 static inline void irq_on(void) { __asm__ volatile("sti" ::: "memory"); }
 static inline void irq_off(void) { __asm__ volatile("cli" ::: "memory"); }

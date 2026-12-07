@@ -15,7 +15,12 @@ struct amae_host {
     uint8_t *(*memory)(void *, uint32_t *);
     int (*call)(void *, const char *, unsigned, const uint32_t *, uint32_t *);
     void (*console)(uint32_t, const uint8_t *, uint32_t);
+    /* 0: no lineage disk, a polled request is answered -38; 1: the journal
+       carries the machinery's answers (spec sections 6 and 10) */
+    int service;
 };
+
+enum { REQUEST_QUEUED = 0, REQUEST_DISPATCHED = 1, REQUEST_ANSWERED = 2 };
 
 static uint8_t *amae_range(struct amae_host *h, uint32_t p, uint32_t n)
 {
@@ -32,7 +37,7 @@ static int32_t amae_import(struct amae_host *h, unsigned op,
     if (op == 0) {
         if (b != 1 || d > 4096) return -22;
         uint8_t *p = amae_range(h, c, d);
-        if (!p) return -14;
+        if (!p) return -22;
         if (s->out_count == AMAE_QUEUE) { s->blocked_peer = (uint32_t)a; s->blocked = 1; return 0; }
         struct amae_letter *letter = &s->outgoing[s->out_count++];
         letter->peer = (uint32_t)a; letter->kind = b; letter->length = d;
@@ -46,16 +51,20 @@ static int32_t amae_import(struct amae_host *h, unsigned op,
         return 0;
     }
     if (op >= 2 && op <= 5) {
-        if (op == 3 && !amae_range(h, b, c)) return -14;
+        if (op == 3 && (c > sizeof s->requests[0].bytes || !amae_range(h, b, c))) return -22;
         if (s->request_count == AMAE_QUEUE) return -11;
         for (unsigned i = 0; i < s->request_count; i++)
             if (s->requests[i].id == (uint32_t)a) return -22;
-        s->requests[s->request_count++] = (struct amae_request){(uint32_t)a, op, b};
+        struct amae_request *r = &s->requests[s->request_count++];
+        memset(r, 0, sizeof *r);
+        r->id = (uint32_t)a; r->operation = op; r->argument = b; r->state = REQUEST_QUEUED;
+        if (op == 5) r->argument2 = c;
+        if (op == 3) { r->argument = 0; r->length = c; memcpy(r->bytes, amae_range(h, b, c), c); }
         return 0;
     }
     if (op == 6) {
         uint8_t *p = amae_range(h, b, c);
-        if (!p || a < 1 || a > 3) return -14;
+        if (!p || a < 1 || a > 3) return -22;
         h->console((uint32_t)a, p, c);
         return 0;
     }
@@ -85,14 +94,17 @@ static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
     struct so_event *header = (void *)event;
     header->time_ns = s->now = now;
     uint32_t length;
-    unsigned timer = 0;
-    if (s->request_count) {
+    unsigned timer = 0, answered = s->request_count;
+    for (unsigned i = 0; i < s->request_count; i++)
+        if (!h->service || s->requests[i].state == REQUEST_ANSWERED) { answered = i; break; }
+    if (answered < s->request_count) {
         header->kind = SO_EVENT_ANSWER;
-        struct so_event_answer answer = {s->requests[0].id, 4};
+        struct amae_request *r = &s->requests[answered];
         int32_t unavailable = -38;
+        struct so_event_answer answer = {r->id, h->service ? r->length : 4};
         memcpy(event + 16, &answer, sizeof answer);
-        memcpy(event + 24, &unavailable, 4);
-        length = 28;
+        memcpy(event + 24, h->service ? (const void *)r->bytes : &unavailable, answer.length);
+        length = (24 + answer.length + 3) & ~3u;
     } else {
         while (timer < s->timer_count && s->timers[timer] > now) timer++;
         if (timer < s->timer_count) {
@@ -119,7 +131,8 @@ static int amae_poll(struct amae_host *h, uint64_t now, uint32_t *result)
     if (*result > 1 && *result < SO_AMAE_EXIT_BASE) return -1;
     if (header->kind == SO_EVENT_ANSWER) {
         s->request_count--;
-        memmove(s->requests, s->requests + 1, s->request_count * sizeof s->requests[0]);
+        memmove(s->requests + answered, s->requests + answered + 1,
+                (s->request_count - answered) * sizeof s->requests[0]);
     } else if (header->kind == SO_EVENT_TIMER) {
         s->timers[timer] = s->timers[--s->timer_count];
     } else if (header->kind == SO_EVENT_LETTER) {

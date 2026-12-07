@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Keep the Lisp compiler's exact text addresses, link the C interpreter after it."""
+"""Keep the Lisp compiler's exact text addresses, link the C interpreter after it.
+
+link-graph.py OUT [PART_BASE]: PART_BASE (hex) is 10000000 for graph and
+30000000 for the interim graph-b; the image starts at PART_BASE + 0x100000
+and the interpreter at PART_BASE + 0x200000."""
 import pathlib
 import struct
 import subprocess
 import sys
 out = pathlib.Path(sys.argv[1])
+part = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0x10000000
 source = out.with_suffix('.lisp.elf')
 entry = struct.unpack_from('<Q', source.read_bytes(), 24)[0]
 code = out.with_suffix('.code.bin')
@@ -16,19 +21,19 @@ script = out.with_suffix('.ld')
 script.write_text(f'''ENTRY(graph_start)
 graph_start = {entry};
 SECTIONS {{
- . = 0x10100000;
+ . = {part + 0x100000:#x};
  .graph.text : {{ KEEP(*(.graph.text)) }}
  . = ALIGN(4096);
  .handoff : {{ KEEP(*(.handoff)) }}
- ASSERT(. <= 0x10200000, "Lisp image overlaps WAMR")
- . = 0x10200000;
+ ASSERT(. <= {part + 0x200000:#x}, "Lisp image overlaps WAMR")
+ . = {part + 0x200000:#x};
  .text : {{ KEEP(*(.native_entry)) *(.text .text.*) }}
  . = ALIGN(4096);
  .rodata : {{ *(.rodata .rodata.*) }}
  . = ALIGN(4096);
  .data : {{ *(.data .data.*) }}
  .bss : {{ *(.bss .bss.*) *(COMMON) }}
- ASSERT(. <= 0x11000000, "WAMR image overlaps Lisp runtime")
+ ASSERT(. <= {part + 0x1000000:#x}, "WAMR image overlaps Lisp runtime")
  /DISCARD/ : {{ *(.eh_frame) *(.note .note.*) *(.comment) }}
 }}
 ''')

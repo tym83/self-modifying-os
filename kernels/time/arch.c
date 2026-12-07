@@ -86,8 +86,11 @@ void isr_dispatch(struct frame *f)
     int s = cpu_slot();
     if (f->vec == SO_VEC_TIMER) {
         cpu_ctr[s].timer++;
-        /* Liveness remains visible while the executor is inside Wasm/replay. */
-        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0) {
+        /* Liveness stays visible while the executor is inside a module call or
+           replay, but only while its main loop has taken its heartbeat step
+           within WEDGE_TICKS ticks (spec section 3). */
+        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0 &&
+            cpu_ctr[s].timer - heartbeat_step_tick <= SO_WEDGE_TICKS) {
             volatile struct so_status *status = (void *)SO_STATUS_BASE;
             status->beat++;
         }

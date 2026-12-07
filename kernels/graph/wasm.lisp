@@ -1,7 +1,7 @@
 ;;;; C interpreter calls into Lisp for pages, output and the kernel clock.
-(defconstant +wasm-services+ #x12D00000)
-(defconstant +wasm-stacks+ #x12D00100)
-(defconstant +wasm-entry+ #x10200000)
+(defconstant +wasm-services+ (+ +part-base+ #x2D00000))
+(defconstant +wasm-stacks+ (+ +part-base+ #x2D00100))
+(defconstant +wasm-entry+ (+ +part-base+ #x200000))
 
 (defmacro native-bridge (name function arity)
   `(defasm ,name 0
@@ -41,6 +41,7 @@
   (%st (+ +wasm-services+ 16) (%label-addr wasm-output))
   (%st (+ +wasm-services+ 24) (%label-addr wasm-cpu-id))
   (%st (+ +wasm-services+ 32) (%label-addr wasm-time))
+  (%st (+ +wasm-services+ 56) +self+)
   (dotimes (slot 2)
     (let ((p (page-alloc 512)))
       (when (= p 0) (fatal "WAMR native stack allocation"))

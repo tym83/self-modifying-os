@@ -1,7 +1,11 @@
 ;;;; Driver of the kernel Lisp compiler: reads the sources, compiles them,
 ;;;; lays out the image and writes an ELF64 executable plus a symbol map.
 ;;;;
-;;;; sbcl --script tools/lispc/main.lisp OUT.elf BASE HANDOFF.bin GEN SRC...
+;;;; sbcl --script tools/lispc/main.lisp OUT.elf BASE HANDOFF.bin GEN KERNEL SRC...
+;;;;
+;;;; BASE is the image address (partition base + PART_IMAGE_OFFSET), GEN the
+;;;; generation and KERNEL the kernel ID the image runs as; the sources see
+;;;; them as +GENERATION+, +SELF+ and +PART-BASE+.
 
 (defpackage :lispc (:use :cl))
 (defpackage :lk (:use :cl))
@@ -56,7 +60,7 @@
       (write-sequence out o))))
 
 (defun main (args)
-  (destructuring-bind (out base-str handoff gen &rest sources) args
+  (destructuring-bind (out base-str handoff gen kernel &rest sources) args
     (let* ((base (parse-integer base-str :radix 16))
            (*buf* (make-buf))
            (*functions* (make-hash-table :test 'equal))
@@ -72,6 +76,8 @@
                    (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8))))
                      (read-sequence v in) v))))
       (comp-toplevel `(defconstant ,(intern "+GENERATION+" :lk) ,(parse-integer gen)))
+      (comp-toplevel `(defconstant ,(intern "+SELF+" :lk) ,(parse-integer kernel)))
+      (comp-toplevel `(defconstant ,(intern "+PART-BASE+" :lk) ,(- base #x100000)))
       (dolist (src sources)
         (dolist (form (read-forms src))
           (comp-toplevel form)))

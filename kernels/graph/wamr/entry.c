@@ -27,7 +27,7 @@ static int host_call(void *engine, const char *name, unsigned argc,
     uint32_t values[2] = {0};
     for (unsigned i = 0; i < argc; i++) values[i] = args[i];
     if (!fn || !wasm_runtime_call_wasm(m->env, fn, argc, values)) {
-        os_printf("ABI graph trap %s\n", wasm_runtime_get_exception(m->instance));
+        os_printf("ABI %s trap %s\n", KNAME, wasm_runtime_get_exception(m->instance));
         return -1;
     }
     *result = values[0];
@@ -35,7 +35,7 @@ static int host_call(void *engine, const char *name, unsigned argc,
 }
 static void host_console(uint32_t stream, const uint8_t *p, uint32_t n)
 {
-    os_printf("ABI graph console %u %u ", stream, n);
+    os_printf("ABI %s console %u %u ", KNAME, stream, n);
     for (uint32_t i = 0; i < n; i++) os_printf("%02x", (unsigned)p[i]);
     os_printf("\n");
 }
@@ -52,7 +52,7 @@ static int32_t host_import(wasm_exec_env_t env, unsigned op, uint64_t a,
     if (!h) return -22;
     int32_t result = amae_import(h, op, a, b, c, d);
     if (h == &host)
-        os_printf("ABI graph import %u %lu %lu %lu %lu %d\n", op, a, (uint64_t)b, (uint64_t)c, (uint64_t)d, result);
+        os_printf("ABI %s import %u %lu %lu %lu %lu %d\n", KNAME, op, a, (uint64_t)b, (uint64_t)c, (uint64_t)d, result);
     return result;
 }
 static int32_t send_import(wasm_exec_env_t e, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -139,13 +139,13 @@ static void conformance(void)
         if (!bytes) abort();
         memcpy(bytes, c->bytes, c->size);
         wasm_module_t module = wasm_runtime_load(bytes, c->size, error, sizeof error);
-        if (!module) os_printf("CONF graph %u reject %s\n", i, error);
-        else if (c->mode == 2 && application_contract(module)) os_printf("CONF graph %u reject invalid Amae contract\n", i);
-        else if (!*c->function) os_printf("CONF graph %u accepted\n", i);
+        if (!module) os_printf("CONF %s %u reject %s\n", KNAME, i, error);
+        else if (c->mode == 2 && application_contract(module)) os_printf("CONF %s %u reject invalid Amae contract\n", KNAME, i);
+        else if (!*c->function) os_printf("CONF %s %u accepted\n", KNAME, i);
         else {
             InstantiationArgs limits = {262144, 0, c->limit};
             wasm_module_inst_t instance = wasm_runtime_instantiate_ex(module, &limits, error, sizeof error);
-            if (!instance) os_printf("CONF graph %u reject %s\n", i, error);
+            if (!instance) os_printf("CONF %s %u reject %s\n", KNAME, i, error);
             else {
                 wasm_exec_env_t env = wasm_runtime_create_exec_env(instance, 262144);
                 if (c->mode == 2 && env) {
@@ -154,8 +154,8 @@ static void conformance(void)
                     host.engine = &engine; host.memory = host_memory;
                     host.call = host_call; host.console = host_console;
                     wasm_runtime_set_custom_data(instance, &host);
-                    int result = abi_fixture(&host, "graph", report);
-                    os_printf("CONF graph %u %s %016lx\n", i, result < 0 ? "trap" : "ok", (uint64_t)result);
+                    int result = abi_fixture(&host, KNAME, report);
+                    os_printf("CONF %s %u %s %016lx\n", KNAME, i, result < 0 ? "trap" : "ok", (uint64_t)result);
                     wasm_runtime_destroy_exec_env(env);
                     wasm_runtime_deinstantiate(instance);
                     wasm_runtime_unload(module);
@@ -180,8 +180,8 @@ static void conformance(void)
                 }
                 uint64_t bits = 0;
                 memcpy(&bits, &result[0].of, 8);
-                if (ok) os_printf("CONF graph %u ok %016lx\n", i, bits);
-                else os_printf("CONF graph %u trap %s\n", i, wasm_runtime_get_exception(instance));
+                if (ok) os_printf("CONF %s %u ok %016lx\n", KNAME, i, bits);
+                else os_printf("CONF %s %u trap %s\n", KNAME, i, wasm_runtime_get_exception(instance));
                 if (env) wasm_runtime_destroy_exec_env(env);
                 wasm_runtime_deinstantiate(instance);
             }
@@ -189,7 +189,7 @@ static void conformance(void)
         if (module) wasm_runtime_unload(module);
         os_free(bytes);
     }
-    os_printf("CONF graph done %u\n", WASM_CASE_COUNT);
+    os_printf("CONF %s done %u\n", KNAME, WASM_CASE_COUNT);
 }
 
 static struct graph_module live_module;
@@ -240,8 +240,9 @@ static int job_resize(struct amae_host *h, uint32_t size)
     return wasm_memory_enlarge(memory, size / 65536 - pages) ? 0 : -1;
 }
 static void job_fatal(const char *reason)
-{ os_printf("MODULE graph fatal %s\n", reason); abort(); }
-#define JOB_KERNEL 1u
+{ os_printf("MODULE %s fatal %s\n", KNAME, reason); abort(); }
+#define JOB_KERNEL ((uint32_t)graph_host->kernel)
+#define JOB_TIME 0
 #define JOB_FATAL job_fatal
 #define JOB_REPORT os_printf
 #define JOB_REPLAY 0
@@ -273,23 +274,23 @@ uint64_t graph_entry(struct graph_services *host, uint64_t operation, uint64_t a
     if (!bytes) return 2;
     memcpy(bytes, graph_probe, size);
     wasm_module_t module = wasm_runtime_load(bytes, size, error, sizeof error);
-    if (!module) { os_printf("WASM kernel=graph load=%s\n", error); os_free(bytes); wasm_runtime_destroy(); return 3; }
+    if (!module) { os_printf("WASM kernel=%s load=%s\n", KNAME, error); os_free(bytes); wasm_runtime_destroy(); return 3; }
     wasm_module_inst_t instance = wasm_runtime_instantiate(module, 262144, 0, error, sizeof error);
     if (!instance) {
-        os_printf("WASM kernel=graph instantiate=%s\n", error);
+        os_printf("WASM kernel=%s instantiate=%s\n", KNAME, error);
         wasm_runtime_unload(module); os_free(bytes); wasm_runtime_destroy(); return 4;
     }
     wasm_exec_env_t env = wasm_runtime_create_exec_env(instance, 262144);
     wasm_function_inst_t fn = wasm_runtime_lookup_function(instance, "test");
     uint32_t result[2] = {0};
     if (!env || !fn || !wasm_runtime_call_wasm(env, fn, 0, result)) {
-        os_printf("WASM kernel=graph trap=%s\n", wasm_runtime_get_exception(instance));
+        os_printf("WASM kernel=%s trap=%s\n", KNAME, wasm_runtime_get_exception(instance));
         if (env) wasm_runtime_destroy_exec_env(env);
         wasm_runtime_deinstantiate(instance); wasm_runtime_unload(module);
         os_free(bytes); wasm_runtime_destroy();
         return 5;
     }
-    os_printf("WASM kernel=graph engine=WAMR export=test result=%x\n", result[0]);
+    os_printf("WASM kernel=%s engine=WAMR export=test result=%x\n", KNAME, result[0]);
     wasm_runtime_destroy_exec_env(env);
     wasm_runtime_deinstantiate(instance);
     wasm_runtime_unload(module);

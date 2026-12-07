@@ -1,7 +1,8 @@
 ;;;; graph: boot, page tables, interrupts, the rewrite rules of the net, the
 ;;;; reduction loop of both CPUs, and the successor's takeover.
-
-(defconstant +self+ +kernel-graph+)
+;;;;
+;;;; The same sources build graph (kernel 1) and the interim graph-b (kernel 2,
+;;;; shared/spec.md section 13); +SELF+ and +PART-BASE+ come from the compiler.
 (defconstant +ticks-word+ (+ +shared-state+ 0))     ; clock ticks, written by CPU slot 0
 (defconstant +idle-words+ (+ +shared-state+ 64))    ; per CPU slot: halted waiting for work
 (defconstant +pull-words+ (+ +shared-state+ 128))   ; per peer: a pull agent is on its way
@@ -21,7 +22,11 @@
 (defmacro word (base k) `(%ld (+ ,base (* 8 ,k))))
 
 (defun peer-name (k)
-  (cond ((= k 0) "time") ((= k 1) "graph") (t "table")))
+  (cond ((= k 0) "time") ((= k 1) "graph") (t "graph-b")))
+
+;;; the two other kernels, in kernel-ID order
+(defun peer-a () (if (= +self+ 0) 1 0))
+(defun peer-b () (if (= +self+ 2) 1 2))
 
 (defun part-running (k) (= (%ld8 (part k +so-partition-state+)) +part-running+))
 (defun wake-apic (k) (%ld8 (part k +so-partition-wake-apic+)))
@@ -182,31 +187,42 @@
     (when (= (rem now +tick-hz+) 0)
       (let ((beat (+ 1 (node-d clock 1))))
         (setf (node-d clock 1) beat)
+        ;; the heartbeat step: the timer interrupt advances the status beat
+        ;; word only while this step keeps happening (spec section 3)
+        (%st +hb-step-word+ (%ld +ctr-timer+))
         (dotimes (k 3)
           (when (and (/= k +self+) (part-running k))
             (setq acts (cons (act-connect (+ +p-outbox+ k) (make-send +type-heartbeat+ beat (hears-mask))) acts))))
         (let ((probe (new-agent +k-probe+)) (dup (new-agent +k-dup+)))
           (setf (node-d probe 0) now)
-          (setf (node-aux dup 0) (+ +p-inbox+ +kernel-time+))
-          (setf (node-aux dup 1) (+ +p-inbox+ +kernel-table+))
+          (setf (node-aux dup 0) (+ +p-inbox+ (peer-a)))
+          (setf (node-aux dup 1) (+ +p-inbox+ (peer-b)))
           (setq acts (cons (act-pair probe dup) acts)))
         (report-second clock now beat)))
     acts))
 
 (defun hears-mask ()
   (logior (ash 1 +self+)
-          (if (= (word +hears-words+ 0) 1) 1 0)
-          (if (= (word +hears-words+ 2) 1) 4 0)))
+          (if (= (word +hears-words+ (peer-a)) 1) (ash 1 (peer-a)) 0)
+          (if (= (word +hears-words+ (peer-b)) 1) (ash 1 (peer-b)) 0)))
+
+(defun out-hears (h)
+  (let ((first t))
+    (dotimes (k 3)
+      (when (/= (logand h (ash 1 k)) 0)
+        (unless first (out-char 44))
+        (setq first nil)
+        (out-str (peer-name k))))))
 
 (defun report-second (clock now beat)
   (let ((h (hears-mask)))
     (%st32 (status +self+ +so-status-hears+) h)
-    (say "HB kernel=graph t=" (truncate now +tick-hz+) " beat=" beat " hears="
-         (:str (if (/= (logand h 1) 0) "time," "")) (:str "graph") (:str (if (/= (logand h 4) 0) ",table" "")))
+    (out-str "HB kernel=") (out-str (self-name)) (out-str " t=") (out-dec (truncate now +tick-hz+))
+    (out-str " beat=") (out-dec beat) (out-str " hears=") (out-hears h) (out-end)
     (say "STAT kernel=graph t=" (truncate now +tick-hz+)
          " recv_time=" (word +recv-words+ 0) " sent_time=" (word +sent-words+ 0)
          " stream_time=" (word +stream-words+ 0)
-         " seq_time=" (%ld (cons-page (ring 0 1) +so-ring-consumer-last-seq+))
+         " seq_time=" (%ld (cons-page (ring 0 +self+) +so-ring-consumer-last-seq+))
          " gcs=" (total-gcs) " heap_live=" (cpu-field +cpu-copied+))))
 
 (defun total-gcs ()
@@ -374,8 +390,9 @@
 
 ;;; inbox ⋈ probe: once a second, is the peer alive on either path? The
 ;;; successor takes the machine when the leader is silent on both paths and
-;;; the third kernel does not hear it either; while the third partition is
-;;; empty there is nobody to confirm and the successor decides alone.
+;;; the third kernel does not hear it either. The third kernel's view counts
+;;; only while it runs and is itself heard; otherwise the successor decides
+;;; alone on its own two paths (spec section 3).
 (defun rule-inbox-probe (inbox probe)
   (let* ((k (node-d inbox 0)) (now (node-d probe 0)) (limit (* +silence-beats+ +tick-hz+))
          (w (%ld (status k +so-status-beat+)))
@@ -394,12 +411,15 @@
               (= (node-d inbox 11) 0))
          (let* ((third (- 3 k +self+))
                 (empty (= (%ld8 (part third +so-partition-state+)) +part-empty+))
-                (confirmed (or empty (= (logand (word +view-words+ third) (ash 1 k)) 0))))
+                (q-alive (and (part-running third) (= (word +hears-words+ third) 1)))
+                (confirmed (or (not q-alive) (= (logand (word +view-words+ third) (ash 1 k)) 0))))
            (when confirmed
              (setf (node-d inbox 11) 1)
              (say "SILENT kernel=graph peer=" (:str (peer-name k)) " letter_age=" (- now (node-d inbox 5))
                   " word_age=" (- now (node-d inbox 8))
-                  (:str (if empty " confirmation=skipped-third-partition-empty" " confirmation=third")))
+                  (:str (cond (empty " confirmation=skipped-third-partition-empty")
+                              (q-alive " confirmation=third")
+                              (t " confirmation=skipped-third-silent"))))
              (let ((t1 (new-agent +k-takeover+)))
                (setf (node-d t1 0) k)
                (setq acts (cons (act-connect +p-supervisor+ t1) acts))))))))
@@ -442,7 +462,9 @@
     (cond
       ((null words) nil)
       ((and (word-is (car words) "corrupt") (cdr words))
-       (let ((k (if (word-is (car (cdr words)) "table") +kernel-table+ +kernel-time+))
+       (let ((k (cond ((word-is (car (cdr words)) "graph") +kernel-graph+)
+                      ((or (word-is (car (cdr words)) "graph-b") (word-is (car (cdr words)) "table")) +kernel-table+)
+                      (t +kernel-time+)))
              (s (new-agent +k-scribble+)))
          (setf (node-d s 0) (+ 12345 (%ld +ticks-word+)))
          (setq acts (cons (act-connect (+ +p-outbox+ k) s) acts))))
@@ -485,7 +507,15 @@
   (%st32 (ptable-field +so-ptable-crc+) 0)
   (%st32 (ptable-field +so-ptable-crc+) (crc-bytes 0 +ptable-addr+ +sizeof-so-ptable+)))
 
+;;; The handoff calls block a CPU with interrupts off for up to 10 s, so the
+;;; takeover runs on the second CPU while the first keeps injecting clock
+;;; ticks and sending heartbeats (spec section 3).
 (defun rule-supervisor-takeover (sup tk)
+  (if (= (cpu-field +cpu-slot+) 0)
+      (progn (wake-sibling) (list (act-pair sup tk)))
+      (takeover sup tk)))
+
+(defun takeover (sup tk)
   (let* ((k (node-d tk 0))
          (p (+ +ptable-copy+ +so-ptable-parts+ (* k +sizeof-so-partition+)))
          (gen (%ld32 (+ p +so-partition-generation+)))
@@ -503,7 +533,7 @@
           (%st (+ q +so-handoff-req-image-size+) (%ld (+ im +so-image-size+)))
           (%st (+ q +so-handoff-req-tramp-page+) (+ +tramp-base+ (* #x1000 k)))
           (%st (+ q +so-handoff-req-park-page+) +park-page+)
-          (%st (+ q +so-handoff-req-scratch+) (+ +graph-base+ +part-scratch-offset+))
+          (%st (+ q +so-handoff-req-scratch+) (+ +part-base+ +part-scratch-offset+))
           (%st32 (+ q +so-handoff-req-pmtimer-port+) (pm-port))
           (%st32 (+ q +so-handoff-req-bsp-apic+) (%ld8 (+ +ptable-copy+ +so-ptable-bsp-apic+)))
           (%st32 (+ q +so-handoff-req-ncpus+) ncpus)
@@ -524,11 +554,19 @@
           (%st8 (ptable-field +so-ptable-successor+) k)
           (ptable-seal)
           (say "TAKEOVER kernel=graph peer=" (:str (peer-name k)) " stop cpus=" ncpus)
-          (let ((rc (%handoff +handoff-fn-stop-cpus+ q 0 0)))
-            (say "TAKEOVER kernel=graph stop rc=" rc))
+          (let ((stop (%handoff +handoff-fn-stop-cpus+ q 0 0)))
+            (say "TAKEOVER kernel=graph stop rc=" stop)
+            (if (< stop 0)
+                ;; the CPUs may still run: claim nothing and start nothing
+                (say "TAKEOVER kernel=graph peer=" (:str (peer-name k)) " stop failed, no claim")
+                (takeover-start k q gen)))))
+    (list (act-free tk) (act-park +p-supervisor+ sup))))
+
+(defun takeover-start (k q gen)
+          ;; the stop succeeded: only now may this kernel claim the module checkpoint
           (wasm-work 4 (* (%ld +ticks-word+) 100000000))
           (let ((rc (%handoff +handoff-fn-start-partition+ q 0 0)))
-            (when (= rc ncpus)
+            (when (= rc (%ld32 (+ q +so-handoff-req-ncpus+)))
               (%st8 (part k +so-partition-state+) +part-running+)
               (%st32 (part k +so-partition-boots+) (+ 1 (%ld32 (part k +so-partition-boots+)))))
             (ptable-seal)
@@ -536,8 +574,7 @@
               (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
             (%st +taken-word+ (+ 1 (%ld +taken-word+)))
             (say "TAKEOVER kernel=graph peer=" (:str (peer-name k)) " gen=" gen " start rc=" rc
-                 " leader=graph successor=" (:str (peer-name k))))))
-    (list (act-free tk) (act-park +p-supervisor+ sup))))
+                 " leader=" (:str (self-name)) " successor=" (:str (peer-name k)))))
 
 ;;; ---- one rewrite ----
 (defun reduce-pair (a b)
@@ -690,9 +727,11 @@
   (out-str " lang=lisp")
   (out-end)
   (let ((r (ring +kernel-time+ +self+)))
-    (say "RESUME kernel=graph ring=time->graph last_seq=" (%ld (cons-page r +so-ring-consumer-last-seq+))
+    (say "RESUME kernel=graph ring=time->" (:str (self-name)) " last_seq=" (%ld (cons-page r +so-ring-consumer-last-seq+))
          " epoch=" (%ld32 (cons-page r +so-ring-consumer-epoch+))))
-  (connect (+ +p-outbox+ +kernel-time+) (make-send +type-boot+ 0 0))
+  (dotimes (k 3)
+    (when (and (/= k +self+) (part-running k))
+      (connect (+ +p-outbox+ k) (make-send +type-boot+ 0 0))))
   (let ((tps (lapic-calibrate)))
     (say "TIMER kernel=graph lapic_ticks_per_s=" tps)
     (%handoff +handoff-fn-lapic-timer+ +vec-timer+ (truncate tps +tick-hz+) 1))

@@ -76,8 +76,14 @@ $(B)/graph-probe.o: kernels/graph/wamr/probe.S $(B)/wasm-probe.wasm
 	gcc -c $< -o $@
 $(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
-	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)
-	python3 tools/link-graph.py $@
+	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* 1 shared/gen/selfos.lisp $(GRAPH_SRC)
+	python3 tools/link-graph.py $@ 10000000
+# the interim third kernel graph-b: the same sources as kernel 2 in partition 3
+# (shared/spec.md section 13)
+$(B)/graphb-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
+	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
+	nice sbcl --script tools/lispc/main.lisp $(B)/graphb-g$*.lisp.elf 30100000 $(B)/handoff.bin $* 2 shared/gen/selfos.lisp $(GRAPH_SRC)
+	python3 tools/link-graph.py $@ 30000000
 
 # ---- boot ISO (BIOS, Limine)
 $(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.conf

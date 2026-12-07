@@ -21,7 +21,7 @@ void qsort(void *base,size_t n,size_t size,int (*cmp)(const void*,const void*))
         for(size_t k=0;k<size;k++) { unsigned char t=p[(j-1)*size+k]; p[(j-1)*size+k]=p[j*size+k]; p[j*size+k]=t; }
 }
 __attribute__((noreturn)) void abort(void)
-{ const char *s="PANIC kernel=graph WAMR abort\n"; graph_host->write(s,strlen(s)); for(;;) __asm__ volatile("cli; hlt"); }
+{ const char *s = graph_host->kernel == 1 ? "PANIC kernel=graph WAMR abort\n" : "PANIC kernel=graph-b WAMR abort\n"; graph_host->write(s,strlen(s)); for(;;) __asm__ volatile("cli; hlt"); }
 
 static void emit_char(char *s,size_t cap,size_t *at,char c) { if(*at+1<cap) s[*at]=c; (*at)++; }
 int vsnprintf(char *s,size_t cap,const char *format,va_list ap)
