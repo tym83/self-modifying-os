@@ -720,6 +720,7 @@ void executor_main(const struct so_bootinfo *bi, int cold)
     /* the leader owns the lineage disk; after a cold UEFI boot it also
        records what the loader did with the marks */
     machine_init(cold && uefi_boot ? &boot_state : 0);
+    machine_check_protocol();
     boot_release_recorder();
 
     for (;;) {

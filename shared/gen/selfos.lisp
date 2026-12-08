@@ -105,6 +105,7 @@
 (defconstant +lin-decision+ #x5)
 (defconstant +lin-probation+ #x6)
 (defconstant +lin-lead+ #x7)
+(defconstant +lin-task+ #x8)
 (defconstant +decide-accept+ #x1)
 (defconstant +decide-reject+ #x2)
 (defconstant +decide-abort+ #x3)

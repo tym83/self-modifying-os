@@ -411,7 +411,27 @@
 ;;; the third kernel does not hear it either. The third kernel's view counts
 ;;; only while it runs and is itself heard; otherwise the successor decides
 ;;; alone on its own two paths (spec section 3).
+(defun peer-name-or-self (k) (if (= k +self+) (self-name) (peer-name k)))
+
+;;; A planned lead switch (spec section 9): the old leader names the new one
+;;; in the table. The copy follows the table, so a kernel stopped for its
+;;; round by the new leader is not taken for a silent leader; when the new
+;;; leader is this kernel, it takes write access to the table and the disk.
+(defun ptable-follow ()
+  (let ((live (%ld8 (ptable-field +so-ptable-leader+))))
+    (when (and (/= live (%ld8 (+ +ptable-copy+ +so-ptable-leader+)))
+               (= (%ld32 (ptable-field +so-ptable-magic+)) (%ld32 (+ +ptable-copy+ +so-ptable-magic+))))
+      (dotimes (i (truncate +sizeof-so-ptable+ 8))
+        (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
+      (say "LEAD kernel=graph table names leader=" (:str (peer-name-or-self live)) " successor="
+           (:str (peer-name-or-self (%ld8 (+ +ptable-copy+ +so-ptable-successor+)))))
+      (when (= live +self+)
+        (%st (pte-4k +ptable-addr+) (logior +ptable-addr+ 3))
+        (%invlpg +ptable-addr+)
+        (wasm-work 23 0)))))
+
 (defun rule-inbox-probe (inbox probe)
+  (ptable-follow)
   (let* ((k (node-d inbox 0)) (now (node-d probe 0)) (limit (* +silence-beats+ +tick-hz+))
          (w (%ld (status k +so-status-beat+)))
          (acts (list (act-free probe) (act-park (+ +p-inbox+ k) inbox))))

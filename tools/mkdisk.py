@@ -20,6 +20,7 @@ boot media are byte-identical across builds (tools/repro-check.sh).
 """
 import argparse
 import hashlib
+import json
 import os
 import struct
 import sys
@@ -218,7 +219,7 @@ def preset_round(chain, put, preset, nxt, source_hash):
         put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
 
 
-def make_lineage(out, images, protocol, source_hash, preset=None, nxt=None):
+def make_lineage(out, images, protocol, source_hash, preset=None, nxt=None, tasks=()):
     disk = bytearray(C["DISK_SECTORS"] * SECTOR)
 
     def put(lba, data):
@@ -244,10 +245,24 @@ def make_lineage(out, images, protocol, source_hash, preset=None, nxt=None):
                                      image_size=len(img), reason=b"genesis: built from the seed tree")
         chain.append(r)
         put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
+    if protocol:
+        # the protocol module is recorded like a kernel image (section 9)
+        mod = open(protocol, "rb").read()
+        r, raw = lineage.make_record(chain, kind=C["LIN_GENESIS"], kernel=C["IMAGE_PROTOCOL"], generation=1, writer=0,
+                                     source_hash=bytes.fromhex(source_hash), image_hash=hashlib.sha256(mod).digest(),
+                                     image_size=len(mod), reason=b"genesis: the protocol module")
+        chain.append(r)
+        put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
+    for mask, params in tasks:
+        # a task of the user: the kernels it may target and its parameters
+        r, raw = lineage.make_record(chain, kind=C["LIN_TASK"], kernel=mask, writer=0,
+                                     task_class=json.loads(params).get("class", 1), reason=params.encode())
+        assert lineage.rule(chain, r) is None
+        chain.append(r)
+        put(C["DISK_LINEAGE_LBA"] + r["index"] * 4, raw)
     if preset:
         preset_round(chain, put, preset, nxt, source_hash)
     if protocol:
-        mod = open(protocol, "rb").read()
         assert len(mod) + SECTOR <= C["DISK_PROTOCOL_SECTORS"] * SECTOR
         put(C["DISK_PROTOCOL_LBA"], slot_header(C["IMAGE_PROTOCOL"], 1, mod) + bytes(SECTOR - 64) + mod)
     open(out, "wb").write(disk)
@@ -266,12 +281,15 @@ def main():
     lin.add_argument("--source-hash", default="00" * 32)
     lin.add_argument("--preset", choices=["decided", "accepted"])
     lin.add_argument("--next")
+    lin.add_argument("--task", action="append", default=[],
+                     help="MASK:JSON, a task for rounds (spec section 9, TASK)")
     a = ap.parse_args()
     if a.cmd == "boot":
         make_boot(a.out, a.loader)
     else:
         images = dict(x.split("=", 1) for x in a.image)
-        make_lineage(a.out, images, a.protocol, a.source_hash, a.preset, a.next)
+        tasks = [(int(t.split(":", 1)[0]), t.split(":", 1)[1]) for t in a.task]
+        make_lineage(a.out, images, a.protocol, a.source_hash, a.preset, a.next, tasks)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,8 @@ from selfos_spec import C, crc32c, offset, pack, sizeof, unpack  # noqa: E402
 SECTOR = C["SECTOR_SIZE"]
 REC = C["LINEAGE_RECORD_SIZE"]
 KINDS = {C["LIN_GENESIS"]: "GENESIS", C["LIN_ROUND"]: "ROUND", C["LIN_BUILD"]: "BUILD", C["LIN_CHECK"]: "CHECK",
-         C["LIN_DECISION"]: "DECISION", C["LIN_PROBATION"]: "PROBATION", C["LIN_LEAD"]: "LEAD"}
+         C["LIN_DECISION"]: "DECISION", C["LIN_PROBATION"]: "PROBATION", C["LIN_LEAD"]: "LEAD",
+         C["LIN_TASK"]: "TASK"}
 NAMES = {0: "time", 1: "graph", 2: "graph-b"}
 ZERO = bytes(32)
 
@@ -39,7 +40,7 @@ def summary(prev, r):
     else:
         s = {k: (list(v) if isinstance(v, list) else v) for k, v in prev.items() if k.startswith("sum_")}
     k = r["kind"]
-    if k == C["LIN_GENESIS"]:
+    if k == C["LIN_GENESIS"] and r["kernel"] < 3:
         s["sum_generation"][r["kernel"]] = r["generation"]
     elif k == C["LIN_ROUND"]:
         s.update(sum_round=r["round"], sum_open=1, sum_target=r["kernel"], sum_author=r["author"],
@@ -62,7 +63,10 @@ def rule(chain, r):
     if k not in KINDS:
         return f"unknown kind {k}"
     if k == C["LIN_GENESIS"]:
-        return None if r["generation"] == 1 and r["kernel"] < 3 else "genesis must be generation 1"
+        ok = r["kernel"] < 3 or r["kernel"] == C["IMAGE_PROTOCOL"]
+        return None if r["generation"] == 1 and ok else "genesis must be generation 1"
+    if k == C["LIN_TASK"]:
+        return None if r["kernel"] and r["kernel"] < 8 else "a task names the kernels it may target"
     if prev is None:
         return "the chain starts with GENESIS records"
     rnd = [x for x in chain if x["kind"] in (C["LIN_ROUND"], C["LIN_BUILD"], C["LIN_CHECK"])
@@ -110,7 +114,12 @@ def rule(chain, r):
                   x["decision"] == C["DECIDE_ACCEPT"])]
         return None if named else "rollback to a generation never accepted"
     if k == C["LIN_LEAD"]:
-        return None if r["author"] != r["witness"] and max(r["author"], r["witness"]) < 3 else "bad lead roles"
+        if r["author"] == r["witness"] or max(r["author"], r["witness"]) > 2:
+            return "bad lead roles"
+        if r["writer"] == prev["sum_leader"] and r["author"] != r["writer"]:
+            if prev["sum_open"]:
+                return "a planned lead switch while a round is open"
+        return None
     return None
 
 

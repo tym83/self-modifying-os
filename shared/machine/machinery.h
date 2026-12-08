@@ -14,6 +14,10 @@
      mach_start(kernel, gen, addr, size)  start an image; CPUs started or < 0
      mach_answer(id, p, len)           an answer for this kernel's own module
      mach_device_writable()            map the lineage disk registers writable
+     mach_set_leader(leader, standby)  write a planned lead switch into the
+                                       partition table and seal it
+     mach_take_table()                 make the partition table writable for
+                                       this kernel, the new leader
 
    The machinery decides nothing about rounds: it carries out requests and
    enforces the append rules of section 9, which make two decisions for one
@@ -96,6 +100,10 @@ struct mach_owner {
     struct so_slot_cell cell[3];
     unsigned lead_at, cell_at[3]; /* which sector of each pair holds the active cell */
     int reset_port, reset_value;
+    uint8_t protocol[32];  /* the protocol module's hash, from its GENESIS record */
+    int has_protocol;
+    uint32_t handover;     /* 1 + leader + 4 * standby of a planned switch to carry out */
+    int took;              /* this kernel tried to take the disk after a planned switch */
 };
 static struct mach_owner owner;
 static int mach_available;
@@ -186,7 +194,7 @@ static void record_summary(const struct so_lineage_record *prev, struct so_linea
         r->sum_leader = 0; r->sum_standby = 1;
         for (int k = 0; k < 3; k++) r->sum_generation[k] = 0;
     }
-    if (r->kind == SO_LIN_GENESIS) r->sum_generation[r->kernel] = r->generation;
+    if (r->kind == SO_LIN_GENESIS && r->kernel < 3) r->sum_generation[r->kernel] = r->generation;
     else if (r->kind == SO_LIN_ROUND) {
         r->sum_round = r->round; r->sum_open = 1; r->sum_target = r->kernel;
         r->sum_author = r->author; r->sum_witness = r->witness;
@@ -209,8 +217,9 @@ static const struct mach_generation *generation_find(unsigned k, uint32_t gen)
 static const char *record_rule(const struct so_lineage_record *r)
 {
     const struct so_lineage_record *p = owner.count ? &owner.head : 0;
-    if (r->kind < SO_LIN_GENESIS || r->kind > SO_LIN_LEAD) return "unknown kind";
+    if (r->kind < SO_LIN_GENESIS || r->kind > SO_LIN_TASK) return "unknown kind";
     if (r->kind == SO_LIN_GENESIS) return "GENESIS is written by the installer";
+    if (r->kind == SO_LIN_TASK) return "TASK is written by the user";
     if (!p) return "the chain starts with GENESIS records";
     if (r->kernel > 2 || r->author > 2 || r->witness > 2) return "kernel out of range";
     if (r->kind == SO_LIN_ROUND) {
@@ -255,7 +264,10 @@ static const char *record_rule(const struct so_lineage_record *r)
         if (r->decision != SO_PROBATION_ROLLED_BACK) return "unknown probation result";
         return generation_find(r->kernel, r->generation) ? 0 : "rollback to a generation never accepted";
     }
-    return r->author != r->witness ? 0 : "bad lead roles";
+    if (r->author == r->witness) return "bad lead roles";
+    if (r->writer == p->sum_leader && r->author != r->writer && p->sum_open)
+        return "a planned lead switch while a round is open";
+    return 0;
 }
 
 /* Fold a record that is on the disk into the owner's caches. */
@@ -267,6 +279,10 @@ static void owner_absorb(const struct so_lineage_record *r)
         x->kind = r->kind; x->decision = r->decision;
         mach_copy(x->source, r->source_hash, 32);
         mach_copy(x->image, r->image_hash, 32);
+    }
+    if (r->kind == SO_LIN_GENESIS && r->kernel == SO_IMAGE_PROTOCOL) {
+        mach_copy(owner.protocol, r->image_hash, 32);
+        owner.has_protocol = 1;
     }
     if ((r->kind == SO_LIN_GENESIS || (r->kind == SO_LIN_DECISION && r->decision == SO_DECIDE_ACCEPT)) &&
         r->kernel < 3 && owner.ngen[r->kernel] < MACH_MAX_GEN) {
@@ -481,9 +497,16 @@ static uint32_t owner_execute(unsigned origin, uint32_t op, uint32_t arg, uint32
             struct so_lineage_record *r = (struct so_lineage_record *)(void *)bytes;
             int machinery = r->kind == SO_LIN_BUILD || r->kind == SO_LIN_CHECK || r->kind == SO_LIN_LEAD;
             uint32_t index = 0;
-            status = owner_append(r, origin, !machinery, &index, ans + 8);
+            /* a protocol LEAD is the leader's planned switch: only this
+               kernel's own protocol may give its lead away, to another */
+            if (r->kind == SO_LIN_LEAD && (origin != MACH_SELF || r->author == MACH_SELF || r->author > 2 ||
+                                           r->witness > 2))
+                status = -(int32_t)SO_LINEAGE_EPERM;
+            else
+                status = owner_append(r, origin, !machinery, &index, ans + 8);
             mach_copy(ans + 4, &index, 4);
             n = 40;
+            if (!status && r->kind == SO_LIN_LEAD) owner.handover = 1 + r->author + 4 * r->witness;
         }
     } else if (op == MOP_STOP || op == MOP_START) {
         uint32_t cpus = 0;
@@ -535,6 +558,7 @@ static int owner_open(void)
             mach_zero(&owner.cell[k], sizeof owner.cell[k]);
     owner.count = 0;
     owner.nround = 0;
+    owner.has_protocol = 0;
     for (unsigned k = 0; k < 3; k++) owner.ngen[k] = 0;
     mach_zero(&owner.head, sizeof owner.head);
     static struct so_lineage_record r;
@@ -607,6 +631,30 @@ static int owner_take_lead(unsigned standby)
     mach_print("LEAD kernel=%s leader=%s standby=%s record=%d\n", mach_kname(MACH_SELF), mach_kname(MACH_SELF),
                mach_kname(standby), s);
     return s;
+}
+
+/* A planned lead switch (section 9): after the LEAD record is on the disk
+   and its answer went to the protocol, the old owner writes the lead cell,
+   closes the disk and names the new leader in the partition table. */
+static void owner_hand_over(void)
+{
+    uint32_t h = owner.handover - 1;
+    unsigned leader = h & 3, standby = h >> 2;
+    owner.handover = 0;
+    int rc = lead_cell_write(leader, standby);
+    owner.ready = 0;
+    mach_set_leader(leader, standby);
+    mach_print("LEAD kernel=%s hands over leader=%s standby=%s cell=%d\n", mach_kname(MACH_SELF),
+               mach_kname(leader), mach_kname(standby), rc);
+}
+
+/* The new leader of a planned switch takes the table and the disk. */
+static void owner_take_planned(void)
+{
+    owner.took = 1;
+    mach_take_table();
+    int rc = owner_open();
+    mach_print("LEAD kernel=%s took the lead as planned: disk %d\n", mach_kname(MACH_SELF), rc);
 }
 
 /* ---- the requesting side ---- */
@@ -710,6 +758,15 @@ static int local_mail_finish(struct mach_local *l)
 static int mach_poll(void)
 {
     int moved = 0;
+#ifdef MACH_TAKE_BY_POLL
+    /* a kernel whose table page it can remap itself takes a planned lead
+       here; graph's Lisp side does it first and asks (operation 23) */
+    if (mach_leader() != MACH_SELF) owner.took = 0;
+    if (mach_available && !owner.ready && !owner.took && mach_leader() == MACH_SELF) {
+        owner_take_planned();
+        moved = 1;
+    }
+#endif
     for (unsigned i = 0; i < MACH_LOCAL; i++) {
         struct mach_local *l = &local[i];
         if (l->state == L_NEW) {
@@ -731,6 +788,7 @@ static int mach_poll(void)
             if (lead == MACH_SELF && owner.ready) {
                 uint32_t n = owner_execute(MACH_SELF, l->op, l->arg, l->arg2, l->bytes, l->len, mach_scratch);
                 local_answer(l, mach_scratch, n);
+                if (owner.handover) owner_hand_over();
             } else if (lead != MACH_SELF) {
                 struct so_machine_header h = {MACH_SELF, l->id, l->op, l->arg, l->arg2, l->len};
                 mach_copy(mach_scratch, &h, sizeof h);
