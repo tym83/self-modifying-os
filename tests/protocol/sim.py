@@ -371,6 +371,10 @@ class World:
         if r["kind"] == C["LIN_BUILD"]:
             if r["decision"] == C["ROLE_AUTHOR"]:
                 patch = f["reason"]
+                if patch == b"does-not-apply":
+                    # the builder's patch fails: the build request is answered EIO
+                    self.say(writer, 0, "BUILD failed: the patch does not apply")
+                    return -C["LINEAGE_EIO"], 0, bytes(32)
                 f["source_hash"] = hashlib.sha256(r["source_hash"] + patch).digest()
             f["image_hash"] = self.image_of(f["source_hash"])
             f["image_size"] = 8192

@@ -367,6 +367,47 @@ def scenario_powercut():
     m0.report("14 power cut at every step of the switch", ok, " | ".join(out))
 
 
+def scenario_dispute():
+    """Mediation over the lead on the machine. A round of time moves the lead
+    to graph, with graph-b as standby; then graph and graph-b keep taking the
+    lead from each other: graph halts, graph-b takes over; graph-b halts,
+    graph takes over; graph halts, graph-b takes over. Mediation opens, the
+    latecomer yields, and the lead goes back to graph by a planned switch.
+    Every halt is the kernel's own shell command; every takeover is the
+    machinery's (spec section 3)."""
+    m = Machine("dispute", [task(1, "time-rule")]).start()
+    out = []
+    try:
+        m.until(lambda: recs(m.live_chain(), "LIN_PROBATION"), 3 * 3600, "time's round")
+        time.sleep(20)
+        for n, k, other in ((2, "graph", "graph-b"), (3, "graph-b", "graph"), (2, "graph", "graph-b")):
+            start, ostart = len(m.com[n].items), len(m.com[5 - n].items)
+            m.send(n, "halt\r")
+            _, h = m.com[n].wait(rf"^HALT kernel={k} ", 30, start)
+            _, tk = m.com[5 - n].wait(rf"^TAKEOVER kernel={other} peer={k} gen=\d+ start rc=", 240, ostart)
+            _, up = m.com[n].wait(rf"^HB kernel={k} ", 300, start)
+            out.append(f"{k} halted: {bool(h)}, {tk and tk.group(0)}, {k} beats again: {bool(up)}")
+            time.sleep(60)
+        m.until(lambda: [r for r in recs(m.live_chain(), "LIN_LEAD") if text(r).startswith("planned: mediation")],
+                1800, "mediation")
+        time.sleep(5)
+        said = m.said(r"MEDIATE kernel=\S+ (.*)")
+    finally:
+        m.stop()
+    chain, problem = m.chain()
+    leads = recs(chain, "LIN_LEAD")
+    took = [NAMES[r["author"]] for r in leads if text(r) == "leader silent"]
+    back = [r for r in leads if text(r).startswith("planned: mediation")]
+    ok = (problem is None and took == ["graph-b", "graph", "graph-b"] and len(back) == 1 and back[0]["author"] == 1
+          and back[0]["writer"] == 2 and chain[-1]["sum_leader"] == 1)
+    m0.report("mediation: a lead dispute between graph and graph-b is settled", bool(ok),
+              f"{'; '.join(out)}; takeovers in the lineage by {took}; the protocol said: "
+              f"{' | '.join(sorted(set(x[3].group(1) for x in said)))}; then '{text(back[0]) if back else None}' "
+              f"written by {NAMES[back[0]['writer']] if back else None}; leader now "
+              f"{NAMES[chain[-1]['sum_leader']] if chain else None}; chain "
+              f"{'verifies' if problem is None else problem}")
+
+
 def golden():
     p = subprocess.run([sys.executable, os.path.join(HERE, "protocol", "golden.py"), PROTOCOL],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -413,7 +454,8 @@ def main():
               ("version", lambda: scenario_probation("version", "letter-version", [
                   "24 letters of an unknown protocol version: the generation is rolled back"])),
               ("silent", scenario_silent_witness), ("halted", scenario_halted_leader),
-              ("substitute", scenario_substitute), ("powercut", scenario_powercut)]
+              ("substitute", scenario_substitute), ("powercut", scenario_powercut),
+              ("dispute", scenario_dispute)]
     for name, fn in steps_:
         if not only or name in only:
             try:

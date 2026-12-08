@@ -141,6 +141,48 @@ def halted_leader():
            f"{NAMES[lead[-1]['writer']] if lead else None}); the round was {how}; decisions per round {rounds}")
 
 
+def build_fails():
+    """The author's builder cannot build the task's change: the author aborts
+    the round once, takes the wound, and does not ask for the build again."""
+    w = sim.World(WASM, [task(2, "does-not-apply")], quiet=True)
+    w.run(600_000, stop=lambda w: recs(w, "LIN_DECISION"))
+    d = recs(w, "LIN_DECISION")
+    # the build requests of round 1, up to its decision (an aborted task is
+    # tried again in a later round)
+    builds = [x for x in w.writes if x[1] == C["LIN_BUILD"]]
+    tr = trust_of(d[0]) if d else None
+    rnd = recs(w, "LIN_ROUND")
+    author = NAMES[rnd[0]["author"]] if rnd else None
+    ok = (verified(w) and len(d) == 1 and d[0]["decision"] == C["DECIDE_ABORT"] and text(d[0]).startswith(
+        "build failed") and d[0]["writer"] == rnd[0]["author"] and tr and tr["of"] == author and len(builds) == 1)
+    report("a build that fails aborts the round once", bool(ok),
+           f"DECISION abort by {NAMES[d[0]['writer']] if d else None}: '{text(d[0]) if d else None}'; wound to "
+           f"{tr and tr['of']} (scars {tr and tr['state']['scars']}); BUILD requests {len(builds)}")
+
+
+def lead_dispute():
+    """Mediation over the lead: time and graph keep taking the lead from each
+    other (three takeovers); mediation opens, graph, the latecomer, yields,
+    and the lead goes back to time by a planned switch."""
+    w = sim.World(WASM, [], quiet=True)
+    w.run(40_000)
+    for k in (0, 1, 0):
+        w.halt(k)
+        w.run(90_000)
+    w.run(300_000, stop=lambda w: [r for r in recs(w, "LIN_LEAD") if text(r).startswith("planned: mediation")])
+    w.run(10_000)
+    leads = recs(w, "LIN_LEAD")
+    took = [NAMES[r["author"]] for r in leads if text(r) == "leader silent"]
+    back = [r for r in leads if text(r).startswith("planned: mediation")]
+    said = [x[3] for x in w.log if "MEDIATE" in x[3]]
+    ok = (verified(w) and took == ["graph", "time", "graph"] and len(back) == 1 and back[0]["author"] == 0
+          and back[0]["writer"] == 1 and w.chain[-1]["sum_leader"] == 0)
+    report("lead dispute settled by mediation", bool(ok),
+           f"takeovers by {took}; mediation said: {' | '.join(m.split('MEDIATE ')[1] for m in said)}; then "
+           f"{text(back[0]) if back else 'no planned switch'} (writer "
+           f"{NAMES[back[0]['writer']] if back else None}); leader now {NAMES[w.chain[-1]['sum_leader']]}")
+
+
 def migration():
     """A copy moves between two steps in the middle of a round: memory and
     debt go into a fresh instance (another store, as another kernel's
@@ -192,7 +234,7 @@ def probation_fails():
 
 if __name__ == "__main__":
     only = sys.argv[2:] or ["cycle", "reject_and_forgive", "silent_witness", "halted_leader", "migration",
-                            "probation_fails"]
+                            "probation_fails", "lead_dispute", "build_fails"]
     for n in only:
         try:
             globals()[n]()
