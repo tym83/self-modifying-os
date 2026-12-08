@@ -42,6 +42,9 @@ class Machine(m1a.Machine):
         self.dir = os.path.join(BUILD, "m1b-run", name)
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir)
+        # every scenario has a store of its own, so scenarios may run side by side
+        m1a.STORE = os.path.join(BUILD, "m1b-store", name)
+        shutil.rmtree(m1a.STORE, ignore_errors=True)
         self.disk = os.path.join(self.dir, "lineage.img")
         args = [sys.executable, os.path.join(ROOT, "tools", "mkdisk.py"), "lineage", self.disk,
                 "--image", "time=" + os.path.join(BUILD, "time.elf"),
@@ -393,8 +396,6 @@ def scenario_19():
 def main():
     only = [x for x in os.environ.get("M1B_ONLY", "").split(",") if x]
     os.makedirs(os.path.join(BUILD, "m1b-run"), exist_ok=True)
-    if not only:
-        shutil.rmtree(m1a.STORE, ignore_errors=True)
     steps_ = [("regressions", regressions), ("golden", golden), ("cycle", scenario_cycle),
               ("reject", scenario_reject), ("s19", scenario_19),
               ("crash", lambda: scenario_probation("crash", "crash-30s", ["16 hang in probation, rolled back by "
