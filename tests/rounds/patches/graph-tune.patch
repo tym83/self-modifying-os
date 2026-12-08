@@ -1,0 +1,13 @@
+A second change of the graph kernel, independent of graph-rule: the kernel
+names its generation once at boot.
+
+--- a/kernels/graph/kernel.lisp
++++ b/kernels/graph/kernel.lisp
+@@ -793,6 +793,7 @@
+       (connect (+ +p-outbox+ k) (make-send +type-boot+ 0 0))))
+   (let ((tps (lapic-calibrate)))
+     (say "TIMER kernel=graph lapic_ticks_per_s=" tps)
++    (say "TUNE kernel=" (:str (self-name)) " gen=" +generation+ " rule=boot-tune")
+     (%handoff +handoff-fn-lapic-timer+ +vec-timer+ (truncate tps +tick-hz+) 1))
+   (wasm-work 16 (* (%ld +ticks-word+) 100000000))
+   (log-drain)

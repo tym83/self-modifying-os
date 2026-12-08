@@ -181,7 +181,7 @@ def scenario_reject():
     """Checks 13 and 5 with the protocol: the planted SIPI candidate is
     rejected, its author's trust falls, and is forgiven after the author's
     later generation passes probation."""
-    m = Machine("reject", [task(2, "planted-sipi"), task(2, "graph-rule"), task(2, "graph-rule")]).start()
+    m = Machine("reject", [task(2, "planted-sipi"), task(2, "graph-rule"), task(2, "graph-tune")]).start()
     try:
         m.until(passed(m, 2), 3 * 3600, "two probations after the rejection")
         forgive = m.said(r"TRUST kernel=\S+ forgives (\S+) scars=(\d+)")

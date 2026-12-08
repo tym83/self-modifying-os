@@ -79,7 +79,7 @@ def cycle():
 
 
 def reject_and_forgive():
-    w = sim.World(WASM, [task(2, "planted-sipi"), task(2, "graph-rule"), task(2, "graph-rule")],
+    w = sim.World(WASM, [task(2, "planted-sipi"), task(2, "graph-rule"), task(2, "graph-tune")],
                   reject={"planted-sipi"}, quiet=True)
     w.run(2400_000, stop=lambda w: len(recs(w, "LIN_PROBATION")) >= 2)
     rej = recs(w, "LIN_DECISION", decision=C["DECIDE_REJECT"])
