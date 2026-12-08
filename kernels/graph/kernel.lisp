@@ -470,6 +470,7 @@
 ;;; this CPU's heap and then into actions.
 (defconstant +cmd-max+ 80)
 (defconstant +line-len-word+ (+ +shared-state+ #x7F8))
+(defconstant +halt-word+ (+ +shared-state+ 520))    ; the shell's halt: every CPU stops
 (defconstant +line-buf+ (+ +shared-state+ #x800))
 (defun line-text-addr (line) (+ (node-addr line) 32))
 
@@ -506,6 +507,11 @@
              (s (new-agent +k-scribble+)))
          (setf (node-d s 0) (+ 12345 (%ld +ticks-word+)))
          (setq acts (cons (act-connect (+ +p-outbox+ k) s) acts))))
+      ((word-is (car words) "halt")
+       ;; a test of the successor's takeover, as time's shell has it: every
+       ;; CPU of the kernel stops with interrupts masked, so the beat stops
+       (say "HALT kernel=" (:str (self-name)) " ticks=" (%ld +ticks-word+))
+       (%st +halt-word+ 1))
       ((word-is (car words) "stat")
        (say "STATE kernel=graph ticks=" (%ld +ticks-word+) " gcs=" (total-gcs)
             " agents_on_this_cpu=" *agents-live*))
@@ -669,6 +675,9 @@
   (let ((seen-timer (%ld +ctr-timer+)) (seen-letter (%ld +ctr-letter+)))
     (while t
       (%cli)
+      (when (/= (%ld +halt-word+) 0)
+        (when (= slot 0) (log-drain))
+        (%halt-forever))
       (let ((did nil))
         (when (= slot 0)
           (let ((tm (%ld +ctr-timer+)) (lt (%ld +ctr-letter+)))
