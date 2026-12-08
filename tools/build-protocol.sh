@@ -63,7 +63,7 @@ WCC="clang-18 --target=wasm32-unknown-unknown -mcpu=mvp -mbulk-memory -mmutable-
 R=$A/runtime
 objects=
 for src in "$WORK/protocol.c" $R/core/runtime.c $R/lib/mem.c $R/lib/num.c $R/lib/fmt.c $R/lib/builtins.c \
-	$R/wasm/events.c $R/wasm/alloc.c protocol/platform.c; do
+	$R/wasm/events.c protocol/alloc.c protocol/platform.c; do
 	obj=$WORK/$(basename "$(dirname "$src")")-$(basename "$src" .c).o
 	$WCC -I$R -c "$src" -o "$obj"
 	objects="$objects $obj"

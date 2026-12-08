@@ -123,7 +123,8 @@ ritual heard line
             k = k + 1
         end
         note "others" = others
-        note "chain" = []
+        note "count" = 0
+        note "view_at" = -1
         note "head" = -1
         note "synced" = 0
         note "req" = 1
@@ -293,10 +294,10 @@ end
 # A protocol record is written against the head this kernel knows: the
 # owner takes it only if nobody wrote after that head (CAS, section 9).
 ritual write_record r, purpose
-    let chain = note "chain"
     if place of "index" in r == 0
-        r["index"] = length of chain
-        r["prev"] = chain[length of chain]["hash"]
+        let n = note "count"
+        r["index"] = n
+        r["prev"] = (note ("rec " + n))["hash"]
     end
     perform request with "write", {"record": r}, purpose into r
     give back r
@@ -310,17 +311,18 @@ ritual answered e, purpose
             give back 0
         end
         let r = e["record"]
-        let chain = note "chain"
+        let n = note "count"
         if purpose == "head"
             note "head" = r["index"]
         end
-        if r["index"] == length of chain
-            if length of chain == 0 or r["prev"] == chain[length of chain]["hash"]
-                put r into chain
-                note "chain" = chain
+        if r["index"] == n
+            if n == 0 or r["prev"] == (note ("rec " + n))["hash"]
+                note ("rec " + (n + 1)) = r
+                note "count" = n + 1
             else
                 # the copy disagrees with the owner's chain: read it again
-                note "chain" = []
+                note "count" = 0
+                note "view_at" = -1
                 perform tell_console with "LINEAGE kernel=" + note "name" + " copy disagrees at " + r["index"] + ", reading again" into said_
             end
         end
@@ -339,16 +341,23 @@ end
 # ------------------------------------------------------------ the lineage
 
 # Everything the protocol knows about the system, worked out from the copy
-# of the lineage alone.
-ritual view_of chain
+# of the lineage alone. The copy is kept record by record in notes ("rec 1"
+# is the record of index 0): a value kept in a variable or handed to a
+# ritual is copied whole, so no ritual holds the whole copy. The view is
+# worked out again only when the copy grew.
+ritual view_of x
+    let n = note "count"
+    if note "view_at" == n
+        give back note "view"
+    end
     let v = {"tasks": [], "done": {}, "gens": [0, 0, 0], "source": ["", "", ""], "aborts": 0}
-    let h = chain[length of chain]
+    let h = note ("rec " + n)
     v["head"] = h
     v["gens"] = h["sum_generation"]
     let accepted = {}
     let i = 1
-    while i <= length of chain
-        let r = chain[i]
+    while i <= n
+        let r = note ("rec " + i)
         if r["kind"] == 8
             put r into v["tasks"]
         end
@@ -379,7 +388,7 @@ ritual view_of chain
         if r["kind"] == 6
             v["last_probation"] = r
         end
-        recall chain v accepted h
+        recall n v accepted h
         i = i + 1
     end
     let k = 0
@@ -389,6 +398,8 @@ ritual view_of chain
         recall v accepted k
         k = k + 1
     end
+    note "view" = v
+    note "view_at" = n
     give back v
 end
 
@@ -401,27 +412,30 @@ end
 
 # The author's standing, read from the lineage: the last trust state any
 # decision or probation record wrote for that kernel.
-ritual standing_of chain, name
+ritual standing_of name
     let st = {}
     let i = 1
-    while i <= length of chain
-        let r = chain[i]
-        if (r["kind"] == 5 or r["kind"] == 6) and length of r["trust"] > 0
-            let t = meaning of r["trust"]
-            perform field with t, "of", "" into who
-            if who == name
-                st = t["state"]
+    while i <= note "count"
+        let kd = (note ("rec " + i))["kind"]
+        if kd == 5 or kd == 6
+            let tt = (note ("rec " + i))["trust"]
+            if length of tt > 0
+                let t = meaning of tt
+                perform field with t, "of", "" into who
+                if who == name
+                    st = t["state"]
+                end
             end
         end
-        recall chain name st i
+        recall name st i
         i = i + 1
     end
     give back st
 end
 
 # One observation of a kernel's work, folded into its standing.
-ritual relate chain, name, what
-    perform standing_of with chain, name into old
+ritual relate name, what
+    perform standing_of with name into old
     let o = {"positive": 0, "criticism": 0, "contempt": 0, "defensiveness": 0, "stonewalling": 0, "new scars": 0, "distance scars": 0, "bids": 1, "towards": 0, "away": 0, "against": 0, "phase": "", "language": "", "told": [], "partner": {"name": name}, "members": [name]}
     if what == "passed"
         o["positive"] = 1
@@ -464,19 +478,19 @@ ritual advance x
     if note "wait" != 0
         give back 0
     end
-    let chain = note "chain"
+    let n = note "count"
     if note "synced" == 0
         if note "head" < 0
             perform read_record with -1, "head" into x
             give back 0
         end
-        if length of chain <= note "head"
-            perform read_record with length of chain, "record" into x
+        if n <= note "head"
+            perform read_record with n, "record" into x
             give back 0
         end
         note "synced" = 1
     end
-    if length of chain == 0
+    if n == 0
         give back 0
     end
     let restore = note "restore"
@@ -486,22 +500,22 @@ ritual advance x
         perform request with "start", {"kernel": restore["kernel"], "gen": restore["gen"]}, "restore" into x
         give back 0
     end
-    perform release_vote with chain into x
-    if length of chain != note "seen"
-        note "seen" = length of chain
+    perform release_vote with n into x
+    if n != note "seen"
+        note "seen" = n
         note "since" = note "t"
     end
-    perform view_of with chain into v
+    perform view_of with 0 into v
     let h = v["head"]
     if h["sum_open"]
-        perform in_round with chain, v into x
+        perform in_round with v into x
         give back 0
     end
-    perform probation with chain, v into x
+    perform probation with v into x
     if x
         give back 0
     end
-    perform between with chain, v into x
+    perform between with v into x
     give back 0
 end
 
@@ -519,7 +533,7 @@ end
 
 # No round is open. The lead kernel opens the next one, or first gives the
 # lead away when the next target is the lead itself.
-ritual between chain, v
+ritual between v
     let h = v["head"]
     let me_ = note "self"
     if h["sum_leader"] != me_
@@ -536,9 +550,9 @@ ritual between chain, v
     if not ok or note "t" - note "since" < 15000 or note "t" - note "began" < 20000
         give back 0
     end
-    perform next_round with chain, v into plan
+    perform next_round with v into plan
     if length of keys of plan == 0
-        perform once with "idle " + length of chain into first_
+        perform once with "idle " + note "count" into first_
         if first_
             perform tell_console with "ROUND kernel=" + note "name" + " idle: no task left" into said_
         end
@@ -563,7 +577,7 @@ end
 
 # The target by rotation with regard to the task, the author by stable
 # matching of the task to the two unchanged kernels, the third the witness.
-ritual next_round chain, v
+ritual next_round v
     let last = -1
     perform field with v, "last_round", {} into lr
     if length of keys of lr > 0
@@ -578,13 +592,13 @@ ritual next_round chain, v
             perform field with v["done"], "" + t["index"], 0 into used
             perform task_fits with t, k into fits
             if used == 0 and fits
-                perform choose_author with chain, t, k into plan
+                perform choose_author with t, k into plan
                 give back plan
             end
-            recall chain v last step_ k i
+            recall v last step_ k i
             i = i + 1
         end
-        recall chain v last step_
+        recall v last step_
         step_ = step_ + 1
     end
     give back {}
@@ -595,12 +609,12 @@ ritual task_fits t, k
     give back (mask / (1 + (k == 1) + 3 * (k == 2))) % 2 == 1
 end
 
-ritual choose_author chain, t, target
+ritual choose_author t, target
     let names = note "names"
     let a = (target + 1) % 3
     let b = (target + 2) % 3
-    perform author_key with chain, names[a + 1] into ka
-    perform author_key with chain, names[b + 1] into kb
+    perform author_key with names[a + 1] into ka
+    perform author_key with names[b + 1] into kb
     let task = "task" + t["index"]
     let likes = {}
     if kb < ka
@@ -623,28 +637,30 @@ end
 # trust is spoiled is the last choice; then the one that has had fewer of
 # its generations accepted, so every kernel gets its turn to earn trust
 # back; then the less wary one.
-ritual author_key chain, name
-    perform standing_of with chain, name into st
+ritual author_key name
+    perform standing_of with name into st
     perform trust_spoiled with st into spoiled
     perform score with st into wary
     if wary > 9
         wary = 9
     end
-    perform accepted_by with chain, name into n
+    perform accepted_by with name into n
     give back spoiled * 1000 + n * 10 + wary
 end
 
-ritual accepted_by chain, name
+ritual accepted_by name
     let names = note "names"
     let k = place of name in names - 1
     let n = 0
     let i = 1
-    while i <= length of chain
-        let r = chain[i]
-        if r["kind"] == 5 and r["decision"] == 1 and r["author"] == k
-            n = n + 1
+    while i <= note "count"
+        if (note ("rec " + i))["kind"] == 5
+            let r = note ("rec " + i)
+            if r["decision"] == 1 and r["author"] == k
+                n = n + 1
+            end
         end
-        recall chain i n k
+        recall i n k
         i = i + 1
     end
     give back n
@@ -665,14 +681,13 @@ ritual score st
     give back w
 end
 
-ritual task_params chain, index
-    let t = chain[index + 1]
-    let p = meaning of t["reason"]
+ritual task_params index
+    let p = meaning of (note ("rec " + (index + 1)))["reason"]
     give back p
 end
 
 # The open round, from this kernel's place in it.
-ritual in_round chain, v
+ritual in_round v
     let h = v["head"]
     let me_ = note "self"
     if me_ != h["sum_author"] and me_ != h["sum_witness"]
@@ -680,8 +695,8 @@ ritual in_round chain, v
     end
     let rr = v["round_rec"]
     perform task_of with rr["reason"] into ti
-    perform task_params with chain, ti into task
-    perform round_records with chain, rr["index"] + 2 into c
+    perform task_params with ti into task
+    perform round_records with rr["index"] + 2 into c
     c["round"] = h["sum_round"]
     c["target"] = h["sum_target"]
     c["author"] = h["sum_author"]
@@ -694,7 +709,7 @@ ritual in_round chain, v
     if me_ == h["sum_author"]
         c["other"] = h["sum_witness"]
     end
-    perform round_limits with chain, c into acted
+    perform round_limits with c into acted
     if acted
         give back 1
     end
@@ -706,26 +721,29 @@ ritual in_round chain, v
     if acted or length of keys of c["ck"] == 0
         give back acted
     end
-    perform round_vote with chain, c into acted
+    perform round_vote with c into acted
     give back acted
 end
 
 # The records the open round holds so far.
-ritual round_records chain, start_
+ritual round_records start_
     let c = {"ab": {}, "wb": {}, "ck": {}}
     let i = start_
-    while i <= length of chain
-        let r = chain[i]
-        if r["kind"] == 3 and r["decision"] == 1
-            c["ab"] = r
+    while i <= note "count"
+        let kd = (note ("rec " + i))["kind"]
+        if kd == 3 or kd == 4
+            let r = note ("rec " + i)
+            if kd == 3 and r["decision"] == 1
+                c["ab"] = r
+            end
+            if kd == 3 and r["decision"] == 2
+                c["wb"] = r
+            end
+            if kd == 4
+                c["ck"] = r
+            end
         end
-        if r["kind"] == 3 and r["decision"] == 2
-            c["wb"] = r
-        end
-        if r["kind"] == 4
-            c["ck"] = r
-        end
-        recall chain i c start_
+        recall i c start_
         i = i + 1
     end
     give back c
@@ -733,7 +751,7 @@ end
 
 # A step that runs over its limit, or whose kernel is gone, aborts the
 # round; the kernel that ran over gets a wound (design section 6.5).
-ritual round_limits chain, c
+ritual round_limits c
     let owes = c["author"]
     if length of keys of c["ab"] > 0
         owes = c["witness"]
@@ -751,7 +769,7 @@ ritual round_limits chain, c
     if owes == c["witness"]
         role = "witness"
     end
-    perform relate with chain, names[owes + 1], "silent" into trusted
+    perform relate with names[owes + 1], "silent" into trusted
     let d = {"kind": 5, "round": c["round"], "kernel": c["target"], "author": c["author"], "witness": c["witness"], "decision": 3, "trust": trusted}
     d["reason"] = "step limit: the " + role + " " + names[owes + 1] + " was silent for " + (quiet / 1000) + " s"
     perform tell_console with "DECIDE kernel=" + note "name" + " round=" + c["round"] + " abort: " + d["reason"] into said_
@@ -805,7 +823,7 @@ end
 
 # Both builds and the check are in the lineage. A rejection needs nobody's
 # consent; an acceptance needs the consent of both deciding kernels.
-ritual round_vote chain, c
+ritual round_vote c
     let names = note "names"
     let ab = c["ab"]
     let rnd = c["round"]
@@ -825,7 +843,7 @@ ritual round_vote chain, c
     end
     let d = {"kind": 5, "round": rnd, "kernel": c["target"], "generation": ab["generation"], "author": c["author"], "witness": c["witness"], "source": ab["source"], "image": ab["image"], "image_size": ab["image_size"], "reason": why}
     if view == "reject"
-        perform relate with chain, names[c["author"] + 1], "rejected" into trusted
+        perform relate with names[c["author"] + 1], "rejected" into trusted
         d["decision"] = 2
         d["trust"] = trusted
         perform tell_console with "DECIDE kernel=" + note "name" + " round=" + rnd + " reject: " + why into said_
@@ -846,7 +864,7 @@ ritual round_vote chain, c
         perform write_record with d, "decision" into d
         give back 1
     end
-    perform relate with chain, names[c["other"] + 1], "silent" into trusted
+    perform relate with names[c["other"] + 1], "silent" into trusted
     let a = {"kind": 5, "round": rnd, "kernel": c["target"], "author": c["author"], "witness": c["witness"], "decision": 3, "trust": trusted}
     a["reason"] = "no consent: " + names[c["other"] + 1] + " " + verdict
     perform tell_console with "DECIDE kernel=" + note "name" + " round=" + rnd + " abort: " + a["reason"] into said_
@@ -890,12 +908,12 @@ end
 # A vote the lineage has moved past (the round was decided or aborted by
 # the other kernel) still holds the round soul in its togetherness: the
 # partner's peer is told the view is stale, which lets both go.
-ritual release_vote chain
+ritual release_vote n
     let voting = note "voting"
     if length of keys of voting == 0
         give back 0
     end
-    let h = chain[length of chain]
+    let h = note ("rec " + n)
     if h["sum_open"] and h["sum_round"] == voting["round"]
         give back 0
     end
@@ -939,7 +957,7 @@ end
 # starts the new generation and watches it; when the author is gone, the
 # witness alone restores the previous generation (restoring needs one
 # healthy kernel, accepting needed two).
-ritual probation chain, v
+ritual probation v
     perform field with v, "last_decision", {} into d
     if length of keys of d == 0
         give back 0
@@ -958,9 +976,9 @@ ritual probation chain, v
         give back 1
     end
     let names = note "names"
-    let c = {"d": d, "target": d["kernel"], "prev": chain[d["index"]]["sum_generation"][d["kernel"] + 1]}
+    let c = {"d": d, "target": d["kernel"], "prev": (note ("rec " + d["index"]))["sum_generation"][d["kernel"] + 1]}
     perform task_of with v["round_rec"]["reason"] into ti
-    perform task_params with chain, ti into task
+    perform task_params with ti into task
     c["probation"] = task["probation"]
     if note "started" != d["index"]
         note "started" = d["index"]
@@ -977,13 +995,13 @@ ritual probation chain, v
             give back 1
         end
     end
-    perform watch with chain, c into said_
+    perform watch with c into said_
     give back 1
 end
 
 # The new generation must stay present and answer the protocol's letters
 # through its probation.
-ritual watch chain, c
+ritual watch c
     let names = note "names"
     let d = c["d"]
     let target = c["target"]
@@ -1012,7 +1030,7 @@ ritual watch chain, c
         fail = "no answer"
     end
     if fail != ""
-        perform relate with chain, names[d["author"] + 1], "rolled back" into trusted
+        perform relate with names[d["author"] + 1], "rolled back" into trusted
         let r = {"kind": 6, "round": d["round"], "kernel": target, "generation": c["prev"], "decision": 2, "reason": "probation failed: " + fail, "trust": trusted}
         perform tell_console with "PROBATION kernel=" + note "name" + " " + names[target + 1] + " generation " + d["generation"] + " failed (" + fail + "), restoring generation " + c["prev"] into said_
         note "pending_restore" = {"kernel": target, "gen": c["prev"]}
@@ -1021,7 +1039,7 @@ ritual watch chain, c
     end
     perform present with target into here
     if here and t - since >= c["probation"] * 1000 and heard_at >= since + 15000
-        perform relate with chain, names[d["author"] + 1], "passed" into trusted
+        perform relate with names[d["author"] + 1], "passed" into trusted
         let r = {"kind": 6, "round": d["round"], "kernel": target, "generation": d["generation"], "decision": 1, "reason": "present and answering through probation", "trust": trusted}
         perform tell_console with "PROBATION kernel=" + note "name" + " " + names[target + 1] + " generation " + d["generation"] + " passed" into said_
         perform write_record with r, "passed" into r
