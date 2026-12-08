@@ -435,6 +435,8 @@ def regressions():
 
 def scenario_19():
     res, s19 = m1a.checker_scenarios()
+    # a fixture that was never built (tests/m0.sh builds them) is not a rejection
+    res = {n: ok and os.path.exists(os.path.join(BUILD, "inv2", n + ".elf")) for n, ok in res.items()}
     rej = [r for r in results if r[0].startswith("5 planted")]
     m0.report("19 neighbour writes, VMX and LAPIC disabling rejected",
               all(res.get(n) for n in s19) and bool(rej and rej[0][1]),
