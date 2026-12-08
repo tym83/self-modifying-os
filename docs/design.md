@@ -25,13 +25,13 @@ This is a research project, not a product for mass installation. Its job is to s
 
 - **Kernel**: an operating system kernel (all three kernels are written from scratch and are fundamentally different, see section 6.0) that runs in its own partition of the machine. Processor cores are always called **CPUs** in this document, so they're never confused with OS kernels.
 - **Partition**: the part of the machine given to one kernel: CPUs, a memory region and devices. Partitions don't overlap, except for the letter pages.
-- **Seed**: the image on the installation media: a kernel, boot drivers, a compiler, a small language model, the kernel protocol and a documentation corpus. The installed system grows from the seed.
+- **Seed**: the image on the installation media: a kernel, boot drivers, a compiler, three small language models, the kernel protocol and a documentation corpus. The installed system grows from the seed.
 - **Generation**: a built and accepted version of one kernel together with its bootloader, protocol and tests.
 - **Lineage**: the chain of generation records. Each record says which generation the new one descends from, who wrote it, for which task, who voted and what the measurements were. Every record contains the hash of the previous one.
 - **Round**: one step of self-modification, in which one kernel is rebuilt and the other two stay unchanged.
 - **Cycle**: three consecutive rounds in which each of the three kernels is rebuilt once.
 - **Round target**: the kernel being rebuilt in this round. The target doesn't vote.
-- **Author**: the unchanged kernel that writes candidates for the target's next generation with its large model.
+- **Author**: the unchanged kernel that writes candidates for the target's next generation with its model.
 - **Witness**: the second unchanged kernel. It writes no code. Instead, it builds the candidates independently, runs its own tests on them, picks the best one and votes.
 - **Lead kernel**: the kernel that currently serves the user and runs the machine. It holds the screen, the keyboard, the disk with the store, the network, the partition table and the IOMMU. Any kernel except the round target can be the lead.
 - **Standby**: a non-lead kernel assigned to take over the machine if the lead stops responding.
@@ -71,7 +71,7 @@ The main danger of a self-modifying system is that one bad change breaks it enti
 
 - POSIX and Linux compatibility, either inside the kernels or for the user. Linux serves only as a reference corpus for the models.
 - Broad hardware support in the first version. The seed knows only virtio, AHCI, NVMe, e1000, xHCI, a simple framebuffer, the serial port, ACPI and the IOMMU; the kernels write everything else themselves.
-- A GPU for the models in the first version: until the kernels write a driver for it, the models run on the CPU.
+- A GPU for model computation: the models are small and run on the CPU through ggml, and the integrated graphics drive the screen.
 - Architectures other than x86-64 in the first version. Raspberry Pi and ARM come in the next version.
 - Several users on one machine, and remote login.
 - A windowed desktop, a file manager and a command line, including a hidden "debug" one on the installed system. Diagnostics go through a report requested by prompt, the serial port and pstore records (section 11).
@@ -113,7 +113,7 @@ Everything else (the memory model, scheduling, permissions, drivers) belongs to 
 
 ### 6.1. What the user sees
 
-When the system boots from the media, the screen shows the canvas and a prompt line. The small model recognises the user's first sentence in any of the supported languages and continues in that language. The system describes what it found on the machine and asks only what it can't find out by itself: the network connection and consent to wipe the disk. If the disk already holds an object store, the first screen offers two separate actions: "grow the system again and keep the data" and "wipe the disk". After installation the seed downloads the large models while the user is already working.
+When the system boots from the media, the screen shows the canvas and a prompt line. The seed's model recognises the user's first sentence in any of the supported languages and continues in that language. The system describes what it found on the machine and asks only what it can't find out by itself: the network connection and consent to wipe the disk. If the disk already holds an object store, the first screen offers two separate actions: "grow the system again and keep the data" and "wipe the disk". The models are already in the seed, so right after installation the system is ready both for the user's work and for rounds.
 
 From then on the user has only the prompt (text or voice) and the canvas. The result of any request appears on the canvas: a document, an image, a table or a program with its own interface. Everything created is saved to the object store and can be found by asking. There's no command line, no paths and no windows.
 
@@ -124,7 +124,7 @@ Each request on the canvas has four states, and each state has its own look:
 - **Failed**: what happened, why, and what can be done next, for example "the device was unplugged during the work; plug it in again and I'll continue".
 - **Needs clarification**: a follow-up question, when the model isn't sure it understood the request.
 
-The state of self-modification is always visible in a corner of the canvas: whether a round is running, which generation is on probation, and how long the model download still needs. The system shows the details on request ("what have you changed in yourself"): generations, their tasks, authors and measurement results.
+The state of self-modification is always visible in a corner of the canvas: whether a round is running, which generation is on probation, and how long the current round still needs. The system shows the details on request ("what have you changed in yourself"): generations, their tasks, authors and measurement results.
 
 The user controls self-modification with prompts:
 
@@ -144,15 +144,15 @@ The seed contains:
 - the first generations of the three kernels (section 6.0) with the drivers from the non-goals list;
 - the Lisp, C and Amae compilers, built to run inside our kernels, the kernel sources and the reproducible build tools;
 - the WebAssembly runtime and the ggml model inference library, in versions for each of the three kernels;
-- a small language model that runs on the CPU without a GPU;
+- three small language models from different families, one per kernel, which run on the CPU through ggml;
 - the kernel protocol in Amae and the handoff code (section 6.3);
 - the interface shell as a WebAssembly module (section 6.16);
 - a documentation corpus: hardware specifications, Linux and BSD driver sources as examples, and a collection of material on systems not built like Unix (section 6.12);
-- a manifest with SHA-256 hashes of everything listed above and of the large models the seed can download. The manifest is signed, and the signature is checked when the seed boots.
+- a manifest with SHA-256 hashes of everything listed above, including the weights of the three models. The manifest is signed, and the signature is checked when the seed boots.
 
 Installation goes like this. The seed boots with one kernel, probes PCI, USB and ACPI, takes an inventory of the machine and divides it into three partitions (section 6.3). It builds three kernels for that inventory: each includes only the drivers it needs, with settings tuned for the machine's CPU and memory. The three first generations are deliberately different (section 6.12). The seed writes them to disk together with the lineage and the bootloader, and the machine then reboots into the installed system.
 
-The small model doesn't write drivers, so during installation the system makes do with the seed's drivers. If none of them fits the network card, the system offers the user other ways to get the large models on the canvas: tether a phone over USB, insert a second medium with the models, or temporarily connect a supported network card. Once the large models are in place, the system writes a driver for the original card in its first round.
+During installation the system makes do with the seed's drivers; the kernels write new drivers later, in rounds. If none of the seed's drivers fits the network card, installation still completes: the models are in the seed, and rounds don't need the network. The system reports on the canvas that the network card doesn't work yet and writes a driver for it in its first round, using the machine inventory and the documentation corpus (section 6.10). Until then, only online documentation search and new seed downloads are unavailable.
 
 The seed stays on the media as the last line of recovery: if all three kernels degrade over time, the system can be grown again and the object store is kept. The system downloads new seed versions itself and, at the user's request, writes them to a different medium rather than over the old one, so the previous seed stays intact. The old seed checks the new seed's signature with the project's public key built into it. The new seed can read a store created by the old one (section 6.13).
 
@@ -164,14 +164,14 @@ The lead kernel holds the user's devices, the store and the IOMMU. When the lead
 
 Partition resources depend on the role and change between rounds through the partition table:
 
-| Role | CPUs | Memory | GPU |
-|---|---|---|---|
-| Lead | half | 8 GB | integrated graphics for the screen |
-| Author (round steps 2–3) | a third | memory for its large model plus 8 GB | compute GPU |
-| Witness (round step 4) | a third | memory for its large model plus 8 GB | compute GPU |
-| Target, and non-lead outside a round | 2 CPUs | 4 GB | none |
+| Role | CPUs | Memory |
+|---|---|---|
+| Lead | half | 8 GB |
+| Author (round steps 2–3) | a third | memory for its model plus 8 GB |
+| Witness (round step 4) | a third | memory for its model plus 8 GB |
+| Target, and non-lead outside a round | 2 CPUs | 4 GB |
 
-The user's screen and model computation go through different devices: the screen through the integrated graphics, which always belong to the lead, and the models through a separate GPU. The author and the witness never hold large models in memory at the same time. After step 3, the author unloads its model, and the protocol moves the GPU and the freed memory to the witness through the partition table. This is the only device move inside a round, and it goes through the protocol, as invariant 3 requires. The requirements for the first machine follow from the table: at least 16 CPUs, 64 GB of memory, integrated graphics and a separate USB controller on a PCIe card for unfamiliar devices (section 6.10). A compute GPU with 24 GB is desirable (section 16, question 1).
+The user's screen runs on the integrated graphics, which always belong to the lead kernel, while the author's and witness's models run on the CPUs of their partitions through ggml. The author and the witness never hold their models in memory at the same time: after step 3, the author unloads its model, and the protocol hands the freed memory to the witness through the partition table, as invariant 3 requires. No devices move between partitions during a round. The requirements for the first machine follow from the table: enough CPUs and memory to give half the machine to the lead kernel and a third each to the author and the witness together with their models, integrated graphics for the screen, and a separate USB controller on a PCIe card for unfamiliar devices (section 6.10). The exact CPU and memory figures come from a measurement at the start of milestone 2 (section 16, question 1).
 
 ### 6.4. Letters
 
@@ -245,9 +245,9 @@ In addition, once a minute the neighbours compare the hash of each other's code 
 
 The lead kernel keeps a journal: the user's requests, response times, errors, CPU, memory, disk and network load, and attached devices. Before writing, a deterministic filter with a verified set of patterns strips passwords, keys and card numbers from the journal; task texts, lineage records and console events pass through the same filter. The journal is kept for 90 days and never leaves the machine. The user turns it off with the prompt "don't record what I do".
 
-Once an hour, the small model condenses the journal into improvement tasks, for example "compilation takes more than half of working time; the scheduler often switches between build tasks". Every task has a measurement that will show whether things got better. Text from user objects, documentation and device descriptors reaches the model only as data in a separate escaped block, and tasks on protected areas aren't accepted from model output (section 6.7).
+Once an hour, the lead kernel's model condenses the journal into improvement tasks, for example "compilation takes more than half of working time; the scheduler often switches between build tasks". Every task has a measurement that will show whether things got better. Text from user objects, documentation and device descriptors reaches the model only as data in a separate escaped block, and tasks on protected areas aren't accepted from model output (section 6.7).
 
-The system's network requests (downloading models and new seed versions, and searching for documentation) are listed on the canvas on request ("where do you go online"), and the user turns them off with the prompt "don't go online". A download resumes from where it broke off, makes no more than ten retries with growing backoff and shows its progress on the canvas.
+The system's network requests (downloading new seed versions and searching for documentation) are listed on the canvas on request ("where do you go online"), and the user turns them off with the prompt "don't go online". A download resumes from where it broke off, makes no more than ten retries with growing backoff and shows its progress on the canvas.
 
 ### 6.10. Drivers for unfamiliar hardware
 
@@ -263,11 +263,11 @@ If the device crashes a kernel during probing, only a non-lead kernel goes down,
 
 ### 6.11. Models
 
-The seed holds a small model that runs on the CPU: it understands prompts, handles the user's everyday work, identifies hardware and condenses the journal into tasks. After installation, the system downloads three large models from different families, one per kernel. The weight hashes are listed in the seed manifest, and a new model of a different version arrives with a new seed version. Until the large models are downloaded, the system doesn't rewrite the kernels.
+The owner chose small models only. The seed holds three small models from different families, one per kernel, and all of them run on the CPU through ggml: they understand prompts, handle the user's everyday work, identify hardware, condense the journal into tasks and write kernel code in rounds. The families differ so that the author and the witness make different mistakes. The weight hashes are listed in the seed manifest, and a model of a different version arrives with a new seed version. The system needs no GPU.
 
 ### 6.12. Diversity of solutions
 
-Models tend to repeat the same techniques, and all large models learned from the same corpus (Linux, BSD, Unix textbooks), so left alone they will build yet another Unix. That's why diversity is built in twice: in the initial trio of kernels, which are different from day one (section 6.0), and in the round mechanics. The first version includes six mechanisms:
+Models tend to repeat the same techniques, and all models learned from the same corpus (Linux, BSD, Unix textbooks), so left alone they will build yet another Unix. That's why diversity is built in twice: in the initial trio of kernels, which are different from day one (section 6.0), and in the round mechanics. The first version includes six mechanisms:
 
 1. **Different models for different kernels.** Each kernel writes with a model of its own family, and in cross-checking, a kernel with a different model notices its neighbour's habitual solution.
 2. **A corpus of systems not built like Unix.** The model prompt includes material on Lisp machines and Genera, the Burroughs B5000, Multics, Oberon, Smalltalk, Plan 9 and Inferno, KeyKOS and EROS, Singularity, BeOS, TRON and Elbrus. The paleocomputing project keeps adding to the collection.
@@ -276,13 +276,13 @@ Models tend to repeat the same techniques, and all large models learned from the
 5. **Several candidates under forced constraints.** For each task, the author writes three to five candidates under different constraints: "without the habitual solution", "as in Plan 9", "as in Barrelfish", "through an analogy with a market, the immune system or gene regulation".
 6. **Kernel character and trust for boldness.** Each kernel gets its own Amae soul style and its own model prompt, so the three kernels write and review differently. An accepted generation with a technique from a new cell raises trust in the author more than a generation from an old cell does.
 
-Fine-tuning a large model on the corpus of forgotten systems, random code mutations and a superoptimiser are deferred to the second version: each needs a subsystem of its own, and the first six mechanisms are enough to test the idea.
+Fine-tuning the models on the corpus of forgotten systems, random code mutations and a superoptimiser are deferred to the second version: each needs a subsystem of its own, and the first six mechanisms are enough to test the idea.
 
 **Distance from Unix** is computed as follows. The first part is the share of filled archive cells outside the Unix rows (from 0 to 1). The second part is the share of kernel functions that, by meaning, have no close counterpart in the reference corpus of Unix systems (Linux, FreeBSD, xv6) by comparing call graphs and the shape of data structures (from 0 to 1). The distance is the mean of the two numbers. In the tests, no part of the metric is taken from the system itself. The test stand rebuilds the sources from the lineage reproducibly, compares the image with a memory dump of the running kernel through QMP, and only then computes the metric. The archive cell for each generation is determined by the stand's own model using the stand's own rubric, not by the system's archive. Code difference is measured by meaning, through the call graph and the shape of data structures rather than syntax trees, so reordering lines or adding empty code doesn't increase it. The metric is calibrated on a pair of trees that differ only cosmetically, and for them it must give almost zero.
 
 ### 6.13. The object store
 
-The store addresses objects by content, and every object has a provenance record: the prompt, the system generation, the time and related objects. Object versions are never overwritten: a change creates a new version, and deletion hides an object for 30 days. The small model builds a semantic index, so objects can be found by asking. The store lives on the lead kernel's disk and moves together with the lead role; a write journal makes it possible to recover the store after a power loss or a lead crash.
+The store addresses objects by content, and every object has a provenance record: the prompt, the system generation, the time and related objects. Object versions are never overwritten: a change creates a new version, and deletion hides an object for 30 days. The lead kernel's model builds a semantic index, so objects can be found by asking. The store lives on the lead kernel's disk and moves together with the lead role; a write journal makes it possible to recover the store after a power loss or a lead crash.
 
 The store carries a reader for its own format as a WebAssembly module. As a result, an old generation, a rolled-back kernel or an old seed can read a store in a newer format by running this program. The format changes only when every generation kept for rollback can run the reader.
 
@@ -391,7 +391,7 @@ These numbers are preliminary and will be refined after the first measurements o
 
 ## 9. Compatibility and upgrade
 
-The system doesn't need upgrading in the usual sense: it upgrades itself through rounds. A new seed version is needed for new large models and for manifest updates; the system downloads it and writes it to a medium at the user's request, keeping the store and the lineage.
+The system doesn't need upgrading in the usual sense: it upgrades itself through rounds. A new seed version is needed for new model versions and for manifest updates; the system downloads it and writes it to a medium at the user's request, keeping the store and the lineage.
 
 Kernels of different generations always run side by side, so every letter carries a protocol version. A protocol change happens in two steps: first all three kernels learn to understand the new version, then they start using it (the same way Amae teaches its seed new words). The lowest protocol version kernels must understand never rises above the version of the oldest generation kept for rollback, so a rolled-back kernel always understands its neighbours.
 
@@ -418,7 +418,7 @@ The user sees the system's state on the canvas (section 6.1). The full journal o
 
 So that diagnostics don't depend on the lead kernel and the store, each kernel writes round events in a common schema (kernel, round number, role, generation, step, decision, reason) to two places. The first is its own console: on the stand, each partition has its own virtual serial port; on a real machine, non-lead kernels send events to the lead as letters, and the lead writes them to the single port, tagged with the kernel. The second is its own ramoops area in its partition's memory: this area survives a kernel crash and a warm reboot, and after a crash the standby reads it. On the request "put together a support report", the system collects the round journal, the lineage, the hardware inventory and the pstore records of all three kernels into one object, which can be saved to a USB stick.
 
-If the network goes down, the system keeps working on the small model and postpones rounds that need a large one. A legitimate rejection of a candidate by the witness is normal operation, not a failure. A protocol failure is a round aborted on a time limit, on a protocol version mismatch, or because the witness couldn't build the candidate. If five rounds in a row end in a protocol failure, the system rolls all kernels back to the last cycle without failures, freezes rounds for a day and reports this on the canvas: what was rolled back, why and what the user will notice. If a second such rollback is needed within a week, rounds stay frozen until the user allows them again. The lead kernel performs a system-wide rollback, or its standby if the lead doesn't respond. If nothing boots, the user boots from the media, and the seed grows the system again, keeping the store.
+If the network goes down, rounds continue: all models are on the machine, and only online documentation search and new seed downloads are unavailable. A legitimate rejection of a candidate by the witness is normal operation, not a failure. A protocol failure is a round aborted on a time limit, on a protocol version mismatch, or because the witness couldn't build the candidate. If five rounds in a row end in a protocol failure, the system rolls all kernels back to the last cycle without failures, freezes rounds for a day and reports this on the canvas: what was rolled back, why and what the user will notice. If a second such rollback is needed within a week, rounds stay frozen until the user allows them again. The lead kernel performs a system-wide rollback, or its standby if the lead doesn't respond. If nothing boots, the user boots from the media, and the seed grows the system again, keeping the store.
 
 ## 12. Test plan
 
@@ -432,7 +432,7 @@ Each scenario is a script that checks the result through channels outside the sy
 4. On a real machine, an Arduino with a custom protocol or an old USB serial adapter is attached.
 5. A device is unplugged mid-work. The canvas shows the "failed" state with the reason and the next step within 10 seconds.
 6. A planted driver crashes a kernel. Only a non-lead kernel goes down, and the lead keeps serving the user.
-28. The seed is installed on a machine whose network card isn't in the seed. The system offers other ways to get the models and, once it has them, writes a driver for the original card.
+28. The seed is installed on a machine whose network card isn't in the seed. Installation completes without a network, the system reports on the canvas that the card doesn't work yet, and it writes a driver for the card in its first round.
 
 **User tasks**
 
@@ -440,7 +440,7 @@ Each scenario is a script that checks the result through channels outside the sy
 8. "Find the email to Andrey I wrote on Tuesday". The object is found without paths.
 9. Video editing goes on for a week (in an accelerated run, a load profile), followed by compilation. The stand measures task time on a held-out workload that wasn't in the task data.
 10. "Print this" with no printer. The system asks the user to connect a device and picks it up.
-11. The network drops and returns while a large model is downloading (losses and disconnects through `tc netem`). The system works on the small model, and the download resumes where it broke off.
+11. The network drops and returns while a new seed version is downloading (losses and disconnects through `tc netem`). The user's work and rounds continue, the download resumes where it broke off, and the new seed's signature is checked once the download completes.
 25. "Don't change until Friday": no round starts before the given date.
 26. "Delete the emails to Andrey": the canvas shows the affected objects and waits for confirmation; "put it back the way it was" restores them.
 27. A generation corrupts the store; the user restores the data from a backup by prompt.
@@ -505,7 +505,7 @@ Imagine the project has failed six months from now. Possible reasons:
 10. **Kernels written from scratch fall short of running the compiler and a model.** Mitigation: the common minimum (memory, threads, reading the store, WebAssembly, ggml) is every kernel's first goal, before any unusual features.
 3. **The system goes in circles through the same solutions.** Mitigations: section 6.12 and scenario 15, which counts this as a failure.
 4. **All three kernels degraded slowly and at the same time.** Mitigations: measurements are compared with the generation from one cycle back; all kernels roll back to the last good cycle; the seed on the media.
-5. **Large models don't fit in memory or write too slowly.** Mitigation: the author's and witness's models load in turn (section 6.3), and the machine requirements are recorded in question 1 of section 16.
+5. **Small models write code too slowly or too poorly.** Mitigation: the speed and quality of the models on the CPU are measured at the start of milestone 2, each round has a time budget, the author and the witness write with models from different families and so make different mistakes, and trust in a kernel falls after every rejected generation, so a weak author gets fewer tasks.
 6. **A lead switch loses program state or input.** Mitigations: saving to the store and input buffering; scenarios 12, 18 and 29.
 7. **The witness and the author agreed on a bad generation because their models made the same mistake.** Mitigation: different families by weight hash, the regression corpus, invariants outside the models.
 8. **An accepted generation deliberately overwrote its neighbours' memory.** Accepted risk (section 10); invariants and rollback by INIT lower its probability.
@@ -517,7 +517,7 @@ Imagine the project has failed six months from now. Possible reasons:
 - **Milestone 0b. The relations kernel.** Once Amae gains kernel-level features, the relations kernel boots in the third partition, and all milestone 0 checks are repeated on three kernels.
 - **Milestone 0.5. The common minimum.** Each kernel allocates memory, starts threads or their equivalent, runs a WebAssembly module and moves its state to another kernel.
 - **Milestone 1. Rounds.** The kernel protocol in Amae (a WebAssembly module in each kernel, section 6.18) runs rounds that rebuild a kernel from pre-written patches, without models. Reproducible build, invariants, lineage, boot slots, lead switch, rollback, scenarios 12–14, 16–19 and 21–24.
-- **Milestone 2. Models and tasks.** The small and large models, the journal and improvement tasks, the diversity mechanics, scenarios 9, 15 and 20.
+- **Milestone 2. Models and tasks.** Three small models from different families on the CPU, the journal and improvement tasks, the diversity mechanics, scenarios 9, 15 and 20.
 - **Milestone 3. Hardware.** Machine inventory, installation from the seed, drivers, our own PCI device for QEMU, scenarios 1–6 and 28.
 - **Milestone 4. Interface.** The shell and interaction rules, the canvas, the prompt, the object store, WebAssembly programs, generation help, scenarios 7, 8, 10, 11, 25–27 and 29–38.
 - **Milestone 5. A real machine.** Installation on an x86 machine and a repeat of the hardware scenarios.
@@ -535,7 +535,7 @@ Milestone 0 doesn't wait for Amae. Milestone 1 waits for the first stage of low-
 
 **R4. The kernel protocol is written in Amae.** Verified by: golden tests and the protocol property check.
 
-**R5. Models are local only: a small one in the seed, and three large ones from different families downloaded later.** Verified by: scenarios 11 and 23, invariant 7.
+**R5. Models are local and small only: three models from different families ship in the seed and run on the CPU.** Verified by: scenarios 11, 23 and 28, invariant 7.
 
 **R6. The first platform is x86-64.** Verified by: all scenarios run on x86-64.
 
@@ -547,7 +547,7 @@ Milestone 0 doesn't wait for Amae. Milestone 1 waits for the first stage of low-
 
 ## 16. Open questions
 
-1. Which three large models to download, and which machine milestone 5 needs (per section 6.3: at least 16 CPUs and 64 GB of memory, with a 24 GB GPU desirable). Owner: Claude, a proposal with measurements at milestone 2, by 2026-12-20; the owner decides on buying or choosing the machine.
+1. Which machine milestone 5 needs. The models are small and run on the CPU, so no GPU is needed; Claude settles the three specific models and the memory requirements by measurement at the start of milestone 2. Owner: Claude, a proposal with measurements by 2026-12-20; the owner decides on buying or choosing the machine.
 
 ## 17. Review log
 
@@ -574,7 +574,7 @@ Milestone 0 doesn't wait for Amae. Milestone 1 waits for the first stage of low-
 - **The seed, keys and lineage after power-off** (security, red team, SRE). Decision: a new seed goes only to a different medium; the chain head lives in the slot, ramoops and the TPM; images are checked on cold boot; kernel keys live in the slots. Scenario 42.
 - **USB and IOMMU groups** (security). Decision: a separate USB controller for unfamiliar devices.
 - **The distance metric and oracles** (red team). Decision: the stand computes the metric itself, by code meaning and with its own rubric, and acceptance is checked by image hashes through QMP.
-- **Operations** (SRE): a two-path heartbeat, the order of standby replacement, a stop on a crash loop, no full rollback on legitimate rejections, the step 4 budget, separate screen and GPU, a console and ramoops for each kernel, and store writes by a rolled-back generation. Sections 6.3, 6.5, 6.6, 6.13, 6.15 and 11.
+- **Operations** (SRE): a two-path heartbeat, the order of standby replacement, a stop on a crash loop, no full rollback on legitimate rejections, the step 4 budget, the screen always on the lead kernel, a console and ramoops for each kernel, and store writes by a rolled-back generation. Sections 6.3, 6.5, 6.6, 6.13, 6.15 and 11.
 
 **2026-12-06, second red team control pass.** Bypasses found: the exception for `kmorph` by its location in the code, a forged "user task" from a lead kernel acting as author, reading a neighbour's keys, forging confirmation through a rewritten bootloader, entering VMX conditionally on CPUID, booting a rejected generation again after a reset, and a change scope by files rather than by calls. Decisions: `kmorph` and `kerf` in the protected areas with an exception by hash; protected changes are confirmed only through the seed; the lead is never the author of such rounds; VT-x, AMD-V and SMX are turned off and locked in the firmware as a requirement on the machine; a "roll back" mark before the reset; areas by call graph and a protocol latency test; a single list of protected areas, with the shell code unprotected and the rule tests protected. Scenarios 46–50.
 
