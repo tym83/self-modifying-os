@@ -148,6 +148,12 @@ ritual heard line
         note "start_t" = 0
         note "resync_t" = e["t"]
         note "began" = e["t"]
+        note "parting" = {}
+        note "takeovers" = 0
+        note "lead_t" = e["t"]
+        note "dispute_at" = ""
+        note "build_round" = -1
+        note "build_failed" = {}
         perform tell_console with "START kernel=" + note "name" + " runs=" + e["runs"] into said_
         give back "start"
     end
@@ -350,7 +356,7 @@ ritual view_of x
     if note "view_at" == n
         give back note "view"
     end
-    let v = {"tasks": [], "done": {}, "gens": [0, 0, 0], "source": ["", "", ""], "aborts": 0}
+    let v = {"tasks": [], "done": {}, "gens": [0, 0, 0], "source": ["", "", ""], "aborts": 0, "takeovers": 0}
     let h = note ("rec " + n)
     v["head"] = h
     v["gens"] = h["sum_generation"]
@@ -387,6 +393,9 @@ ritual view_of x
         end
         if r["kind"] == 6
             v["last_probation"] = r
+        end
+        if r["kind"] == 7 and r["reason"] == "leader silent"
+            v["takeovers"] = v["takeovers"] + 1
         end
         recall n v accepted h
         i = i + 1
@@ -506,6 +515,10 @@ ritual advance x
         note "since" = note "t"
     end
     perform view_of with 0 into v
+    if v["takeovers"] != note "takeovers"
+        note "takeovers" = v["takeovers"]
+        note "lead_t" = note "t"
+    end
     let h = v["head"]
     if h["sum_open"]
         perform in_round with v into x
@@ -550,6 +563,10 @@ ritual between v
     if not ok or note "t" - note "since" < 15000 or note "t" - note "began" < 20000
         give back 0
     end
+    perform settle_lead with 0 into acted
+    if acted
+        give back 0
+    end
     perform next_round with v into plan
     if length of keys of plan == 0
         perform once with "idle " + note "count" into first_
@@ -559,7 +576,11 @@ ritual between v
         give back 0
     end
     let names = note "names"
-    if plan["target"] == me_
+    perform parting with plan["target"] into part_
+    if part_ == "wait"
+        give back 0
+    end
+    if part_ == "release"
         let next_ = plan["author"]
         if plan["witness"] < next_
             next_ = plan["witness"]
@@ -569,9 +590,131 @@ ritual between v
         perform request with "write", {"record": {"kind": 7, "author": next_, "witness": standby, "reason": "planned: " + names[me_ + 1] + " is the next target"}}, "lead" into h
         give back 1
     end
+    note "parting" = {}
     let r = {"kind": 2, "round": h["sum_round"] + 1, "kernel": plan["target"], "author": plan["author"], "witness": plan["witness"], "reason": "task=" + plan["task"]}
     perform tell_console with "ROUND kernel=" + note "name" + " open round=" + r["round"] + " target=" + names[r["kernel"] + 1] + " author=" + names[r["author"] + 1] + " witness=" + names[r["witness"] + 1] + " task=" + plan["task"] + " " + plan["why"] into said_
     perform write_record with r, "round" into r
+    give back 1
+end
+
+# Gentle parting (design 6.18): before a kernel is stopped for its rebuild,
+# what it holds moves off it, and only then is it stopped. What a kernel
+# holds for the others is the lead, and the lineage disk and the partition
+# table with it. part_reconcile says what to release first and when the
+# kernel holds nothing more; "release" means this kernel, the lead and the
+# target, gives the lead away, "departed" that the target may be stopped.
+ritual parting target
+    let names = note "names"
+    let h = note ("rec " + note "count")
+    let held = [{"id": "lead", "holder": names[h["sum_leader"] + 1], "kind": "lead", "can_move": 1, "ready": 1}]
+    let leaving = [{"id": names[target + 1], "departing": 1, "accepting": 0}]
+    perform part_reconcile with note "parting", leaving, held, 1 into res
+    note "parting" = res["state"]
+    let acts = res["acts"]
+    let result = "wait"
+    let i = 1
+    while i <= length of acts
+        let a = acts[i]
+        if a["op"] == "release"
+            result = "release"
+        end
+        if a["op"] == "departed"
+            result = "departed"
+        end
+        recall acts result i names target
+        i = i + 1
+    end
+    perform once with "parted " + names[target + 1] + " " + note "count" into first_
+    if first_ and result != "wait"
+        perform tell_console with "PART kernel=" + note "name" + " " + names[target + 1] + " " + result + ": it holds " + (length of held) + " shared role(s), " + names[h["sum_leader"] + 1] + " has the lead" into said_
+    end
+    give back result
+end
+
+# Mediation (design 6.18) over the lead. A takeover ("leader silent") is a
+# kernel taking the lead nobody gave it; a planned switch is an agreement
+# and not part of a dispute. When two kernels keep taking the lead from each
+# other, mediation opens; after some patience the latecomer yields the lead
+# to the elder, and a latecomer that keeps taking it after yielding is
+# parted from it, which the protocol takes as a failure. Looks are the
+# takeovers in the lineage and every 30 s without one, so every copy of the
+# protocol works out the same state from the lineage and its clock.
+ritual lead_dispute x
+    let n = note "count"
+    let quiet = (note "t" - note "lead_t") / 30000
+    let key_ = "" + n + "/" + quiet
+    if note "dispute_at" == key_
+        give back note "dispute"
+    end
+    let names = note "names"
+    let settings = {"patience": 3, "threshold": 2, "at": note "t" / 1000}
+    let st = {}
+    let said = []
+    let look = 0
+    let i = 1
+    while i <= n
+        if (note ("rec " + i))["kind"] == 7
+            let r = note ("rec " + i)
+            if r["reason"] == "leader silent"
+                if look == 0
+                    # the elder: the kernel that held the lead when it was first taken
+                    let first_ = names[(note ("rec " + (i - 1)))["sum_leader"] + 1]
+                    perform mediate_observe with {}, {"parts": ["lead"], "side": first_, "value": first_, "agreed": "", "parted": ""}, 0, settings into out
+                    st = out["state"]
+                end
+                look = look + 1
+                let who = names[r["author"] + 1]
+                perform mediate_observe with st, {"parts": ["lead"], "side": who, "value": who, "agreed": "", "parted": ""}, look, settings into out
+                st = out["state"]
+                said = said + out["said"]
+            end
+        end
+        recall n names settings st said look i
+        i = i + 1
+    end
+    let md = {"state": {"resolution": ""}, "said": [], "restore": ""}
+    if look > 0
+        perform mediate_observe with st, {"parts": ["lead"], "side": st["side"], "value": st["value"], "agreed": "", "parted": ""}, look + quiet, settings into md
+    end
+    md["said"] = said + md["said"]
+    note "dispute" = md
+    note "dispute_at" = key_
+    give back md
+end
+
+# The lead acts on what mediation found: it gives the lead back to the
+# elder the latecomer yielded to, and stops opening rounds when the two were
+# parted.
+ritual settle_lead x
+    perform lead_dispute with 0 into md
+    let said = md["said"]
+    let i = 1
+    while i <= length of said
+        perform once with "mediation " + said[i]["message"] into first_
+        if first_
+            perform tell_console with "MEDIATE kernel=" + note "name" + " " + said[i]["reason"] + ": " + said[i]["message"] into said_
+        end
+        recall md said i
+        i = i + 1
+    end
+    let st = md["state"]
+    let names = note "names"
+    let me_ = note "self"
+    if st["resolution"] == "parted"
+        perform once with "parted lead" into first_
+        if first_
+            perform tell_console with "ROUND kernel=" + note "name" + " paused: the lead dispute between " + st["between"][1] + " and " + st["between"][2] + " is a failure for the protocol" into said_
+        end
+        give back 1
+    end
+    let home_ = md["restore"]
+    if home_ == "" or home_ == names[me_ + 1]
+        give back 0
+    end
+    let to_ = place of home_ in names - 1
+    let standby = 3 - me_ - to_
+    perform tell_console with "LEAD kernel=" + note "name" + " gives the lead back to " + home_ + ", standby " + names[standby + 1] + ": " + st["latecomer"] + " yielded it" into said_
+    perform request with "write", {"record": {"kind": 7, "author": to_, "witness": standby, "reason": "planned: mediation, " + st["latecomer"] + " yields the lead to " + home_}}, "lead" into md
     give back 1
 end
 
@@ -782,10 +925,15 @@ end
 ritual round_author c
     let names = note "names"
     let ab = c["ab"]
+    perform build_failed with c into acted
+    if acted
+        give back 1
+    end
     if length of keys of ab == 0
         let t = c["target"]
         let b = {"kind": 3, "round": c["round"], "kernel": t, "generation": c["gens"][t + 1] + 1, "decision": 1, "author": c["author"], "witness": c["witness"], "source": c["source"], "reason": c["task"]["patch"], "task_class": c["task"]["class"]}
         perform tell_console with "BUILD kernel=" + note "name" + " round=" + c["round"] + " author builds " + names[t + 1] + " with " + c["task"]["patch"] into said_
+        note "build_round" = c["round"]
         perform write_record with b, "build" into b
         give back 1
     end
@@ -806,9 +954,14 @@ ritual round_witness c
     if length of keys of ab == 0
         give back 0
     end
+    perform build_failed with c into acted
+    if acted
+        give back 1
+    end
     if length of keys of wb == 0
         let b = {"kind": 3, "round": c["round"], "kernel": c["target"], "generation": ab["generation"], "decision": 2, "author": c["author"], "witness": c["witness"], "source": ab["source"], "task_class": c["task"]["class"]}
         perform tell_console with "BUILD kernel=" + note "name" + " round=" + c["round"] + " witness rebuilds source " + ab["source"] into said_
+        note "build_round" = c["round"]
         perform write_record with b, "build" into b
         give back 1
     end
@@ -823,6 +976,31 @@ end
 
 # Both builds and the check are in the lineage. A rejection needs nobody's
 # consent; an acceptance needs the consent of both deciding kernels.
+# A build this kernel's builder could not make (the task's change does not
+# apply, the toolchain failed) is not tried again: the kernel aborts the
+# round once and takes the wound itself.
+ritual build_failed c
+    perform field with note "build_failed", "" + c["round"], 0 into status
+    if status == 0
+        give back 0
+    end
+    perform once with "build failed " + c["round"] into first_
+    if not first_
+        give back 0
+    end
+    let names = note "names"
+    let role = "author"
+    if c["me"] == c["witness"]
+        role = "witness"
+    end
+    perform relate with names[c["me"] + 1], "silent" into trusted
+    let d = {"kind": 5, "round": c["round"], "kernel": c["target"], "author": c["author"], "witness": c["witness"], "decision": 3, "trust": trusted}
+    d["reason"] = "build failed: the " + role + " " + names[c["me"] + 1] + " could not build (status " + status + ")"
+    perform tell_console with "DECIDE kernel=" + note "name" + " round=" + c["round"] + " abort: " + d["reason"] into said_
+    perform write_record with d, "decision" into d
+    give back 1
+end
+
 ritual round_vote c
     let names = note "names"
     let ab = c["ab"]
@@ -1060,6 +1238,11 @@ ritual wrote e, purpose
         how = "conflict"
     end
     perform tell_console with "WRITE kernel=" + note "name" + " " + purpose + " " + how + " status=" + s into said_
+    if purpose == "build" and s != 0 and s != -17
+        let failed = note "build_failed"
+        failed["" + note "build_round"] = s
+        note "build_failed" = failed
+    end
     if purpose == "rollback" and s == 0
         # the record names the generation to restore; start it through INIT
         note "restore" = note "pending_restore"
