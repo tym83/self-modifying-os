@@ -151,11 +151,13 @@ def scenario_cycle():
     acc = recs(chain, "LIN_DECISION", decision=S["DECIDE_ACCEPT"])
     ok_pass = recs(chain, "LIN_PROBATION", decision=S["PROBATION_PASSED"])
     gens = chain[-1]["sum_generation"] if chain else None
-    lead_first = all(any(p["index"] < r["index"] for p in planned) for r in recs(chain, "LIN_ROUND")
-                     if r["kernel"] == chain[r["index"] - 1]["sum_leader"]) if chain else False
+    # every planned switch is followed by the round of the kernel that gave the lead away
+    rounds_ = recs(chain, "LIN_ROUND")
+    lead_first = all(any(r["index"] > p["index"] and r["kernel"] == p["writer"] for r in rounds_) for p in planned)
+    lead_rebuilt = any(r["kernel"] == 0 for r in rounds_) and any(p["writer"] == 0 for p in planned)
     seen = {k: bool(v) for k, v in greet.items()}
     ok = (problem is None and gens == [2, 2, 2] and len(acc) == 3 and len(ok_pass) == 3 and once and planned
-          and lead_first and all(seen.values()) and len(took) == len(planned))
+          and lead_first and lead_rebuilt and all(seen.values()) and len(took) == len(planned))
     m0.report("12 full cycle: time, graph and graph-b rebuilt by protocol rounds, the lead included", ok,
               f"rounds (target, author, witness): {rounds}; generations {gens}; planned lead switches "
               f"{[(NAMES[r['writer']], NAMES[r['author']]) for r in planned]} each before the lead's own round "
@@ -163,10 +165,16 @@ def scenario_cycle():
               f"lead cell leader={lead and NAMES.get(lead['leader'])}; chain "
               f"{'verifies' if problem is None else problem}; protocol said: "
               f"{' | '.join(x[2].split('says ')[1] for x in hand)}")
-    conflict = [x for x in m.said(r"WRITE kernel=\S+ decision conflict status=-17")]
-    m0.report("3a with the protocol: author and witness both decide, one CAS decision lands",
-              once and len(conflict) >= 1, f"{len(conflict)} DECISION writes answered ECONFLICT; decisions per "
-                                           f"round {per}")
+    conflict = m.said(r"WRITE kernel=\S+ decision conflict status=-17")
+    consents = {}
+    for _, n, _, mm in m.said(r"CONSENT kernel=(\S+) round=(\d+) accept"):
+        consents.setdefault(int(mm.group(2)), set()).add(mm.group(1))
+    both = all(len(consents.get(r["round"], ())) == 2 for r in acc)
+    m0.report("3a with the protocol: both deciders reach the verdict, one decision lands per round",
+              once and both and len(acc) == 3,
+              f"consent by round {dict((k, sorted(v)) for k, v in consents.items())}; decisions per round {per}; "
+              f"{len(conflict)} second DECISION writes answered ECONFLICT (a decider that reads the decision "
+              f"first does not write; the golden tests force the race)")
 
 
 def scenario_reject():
