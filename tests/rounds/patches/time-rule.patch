@@ -1,0 +1,14 @@
+A new line in the time kernel: a time generation started by a neighbour
+greets on its console with its generation, so the stand sees which
+generation runs.
+
+--- a/kernels/time/boot.c
++++ b/kernels/time/boot.c
+@@ -607,6 +607,7 @@
+         kprintf("BOOT kernel=time gen=%u cpus=%s mem=%lx-%lx reason=%s starter=%u\n", bi->generation, cpus,
+                 bi->part_base, bi->part_base + bi->part_size,
+                 bi->reason == SO_BOOT_BY_SUCCESSOR ? "restart-by-successor" : "restart-by-leader", bi->starter);
++        kprintf("GREET kernel=time gen=%u rule=time-greet\n", bi->generation);
+         executor_main(bi, 0);
+     }
+     while (!READ_ONCE(recorder_go))

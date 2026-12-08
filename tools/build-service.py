@@ -332,6 +332,9 @@ class Service:
                 if box["magic"] != C["BUILD_MAGIC"] or box["request"] in (0, box["done"], last[k]) or k in self.busy:
                     continue
                 last[k] = box["request"]
+                if k in getattr(self, "stall", ()) and box["operation"] == C["BUILD_OP_BUILD"]:
+                    log(f"{KERNEL_NAMES[k]} BUILD request {box['request']} stalled (test fault)")
+                    continue
                 self.busy[k] = True
                 threading.Thread(target=self.handle, args=(k, box), daemon=True).start()
             time.sleep(0.2)
@@ -342,12 +345,16 @@ def main():
     ap.add_argument("--ram", required=True)
     ap.add_argument("--store", required=True)
     ap.add_argument("--image", action="append", default=[])
+    ap.add_argument("--stall", type=int, action="append", default=[],
+                    help="a test fault: never answer this kernel's BUILD requests (a hung builder)")
     a = ap.parse_args()
     for _ in range(300):
         if os.path.exists(a.ram) and os.path.getsize(a.ram) > C["BUILD_BASE"] + 3 * C["BUILD_STRIDE"]:
             break
         time.sleep(0.1)
-    Service(a.ram, a.store, a.image).run()
+    svc = Service(a.ram, a.store, a.image)
+    svc.stall = set(a.stall)
+    svc.run()
 
 
 if __name__ == "__main__":
