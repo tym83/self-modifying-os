@@ -59,7 +59,7 @@ if [ -s "$WORK/compile.err" ]; then cat "$WORK/compile.err" >&2; exit 1; fi
 
 # ---- C to WebAssembly 1.0 with bulk memory and mutable globals only
 WCC="clang-18 --target=wasm32-unknown-unknown -mcpu=mvp -mbulk-memory -mmutable-globals -ffreestanding
-	-nostdlib -fno-builtin -fno-stack-protector -O2 -std=c11 -w -ffile-prefix-map=$ROOT=."
+	-nostdlib -fno-builtin -fno-stack-protector -Oz -std=c11 -w -ffile-prefix-map=$ROOT=."
 R=$A/runtime
 objects=
 for src in "$WORK/protocol.c" $R/core/runtime.c $R/lib/mem.c $R/lib/num.c $R/lib/fmt.c $R/lib/builtins.c \
@@ -69,7 +69,7 @@ for src in "$WORK/protocol.c" $R/core/runtime.c $R/lib/mem.c $R/lib/num.c $R/lib
 	objects="$objects $obj"
 done
 clang-18 --target=wasm32-unknown-unknown -mcpu=mvp -c $R/wasm/entry.s -o "$WORK/entry.o"
-wasm-ld-18 --no-entry --stack-first -z stack-size=262144 \
+wasm-ld-18 --no-entry --stack-first --strip-all -z stack-size=262144 \
 	--export=amae_init --export=amae_alloc --export=amae_step \
 	$objects "$WORK/entry.o" -o "$OUT"
 
