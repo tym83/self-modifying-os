@@ -547,7 +547,7 @@ Milestone 0 doesn't wait for Amae. Milestone 1 waits for the first stage of low-
 
 ## 16. Open questions
 
-1. Which machine milestone 5 needs. The models are small and run on the CPU, so no GPU is needed; Claude settles the three specific models and the memory requirements by measurement at the start of milestone 2. Owner: Claude, a proposal with measurements by 2026-12-20; the owner decides on buying or choosing the machine.
+1. Which machine milestone 5 needs. The models are small and run on the CPU, so no GPU is needed; Claude settles the three specific models and the memory requirements by measurement at the start of milestone 2. The owner decides on buying or choosing the machine.
 
 ## 17. Review log
 
