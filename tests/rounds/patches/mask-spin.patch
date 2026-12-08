@@ -1,28 +1,43 @@
 A planted hang that keeps beating: 20 seconds after boot the second CPU
 masks interrupts and spins, while the first CPU keeps sending heartbeats.
+The second CPU held the protocol module when it hung, so the kernel no
+longer answers letters, a rollback request among them.
 
 --- a/kernels/graph/kernel.lisp
 +++ b/kernels/graph/kernel.lisp
-@@ -14,6 +14,7 @@
+@@ -14,6 +14,8 @@
  (defconstant +corrupt-words+ (+ +shared-state+ 576)) ; per peer: corruptions detected
  (defconstant +notice-words+ (+ +shared-state+ 640)) ; per peer: space notices acted on
  (defconstant +taken-word+ (+ +shared-state+ 512))   ; takeovers done
 +(defconstant +gen-start-word+ (+ +shared-state+ 768)) ; the tick this generation booted at
++(defconstant +spin-word+ (+ +shared-state+ 776))      ; the second CPU took the module and hung
  (defconstant +send-kick+ 0)
  ;; a letter of the protocol module or the machinery, prepared on the C side
  (defconstant +send-machine+ 100)
-@@ -678,6 +679,10 @@
+@@ -694,7 +696,9 @@
+                   (let ((step (new-agent +k-module-step+)))
+                     (setf (node-d step 0) (* now 100000000))
+                     (connect +p-module+ step)))
+-                (machine-tick now))
++                ;; the hung CPU holds the protocol module: the letters,
++                ;; a rollback request among them, are no longer answered
++                (when (= (%ld +spin-word+) 0) (machine-tick now)))
+               (setq did t)))
+           (serial-poll))
+         (let ((n 0))
+@@ -707,6 +711,11 @@
                      (setq did t)
                      (setq n (+ n 1)))))))
          (when (= slot 0) (log-drain))
 +        (when (and (= slot 1) (>= (- (%ld +ticks-word+) (%ld +gen-start-word+)) (* 20 +tick-hz+)))
 +          (say "MASKSPIN kernel=" (:str (self-name)) " cpu=1 interrupts masked")
++          (%st +spin-word+ 1)
 +          (%cli)
 +          (while t (%pause)))
          (unless did
            (%st (+ +idle-words+ (* 8 slot)) 1)
            (when (queue-empty) (%wait-irq))
-@@ -765,6 +770,7 @@
+@@ -794,6 +803,7 @@
    (let ((tps (lapic-calibrate)))
      (say "TIMER kernel=graph lapic_ticks_per_s=" tps)
      (%handoff +handoff-fn-lapic-timer+ +vec-timer+ (truncate tps +tick-hz+) 1))
