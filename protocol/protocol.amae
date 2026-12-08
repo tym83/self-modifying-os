@@ -150,8 +150,10 @@ ritual heard line
         note "began" = e["t"]
         note "parting" = {}
         note "takeovers" = 0
-        note "lead_t" = e["t"]
-        note "dispute_at" = ""
+        note "quiet" = 0
+        note "quiet_ticks" = 0
+        note "dispute_n" = -1
+        note "dispute_q" = -1
         note "build_round" = -1
         note "build_failed" = {}
         perform tell_console with "START kernel=" + note "name" + " runs=" + e["runs"] into said_
@@ -159,6 +161,12 @@ ritual heard line
     end
     if e["event"] == "tick"
         perform overdue with e into said_
+        # whole 30 s periods without a takeover, counted tick by tick
+        note "quiet_ticks" = note "quiet_ticks" + 1
+        if note "quiet_ticks" >= 30
+            note "quiet_ticks" = 0
+            note "quiet" = note "quiet" + 1
+        end
         if e["t"] - note "resync_t" >= 3000 and note "wait" == 0
             note "synced" = 0
             note "head" = -1
@@ -389,10 +397,20 @@ ritual view_of x
                 if tk >= 0
                     v["done"]["" + tk] = r["decision"]
                 end
+                v["decided_task"] = tk
             end
         end
         if r["kind"] == 6
             v["last_probation"] = r
+            # a power cut before probation ended: the machinery rolled the
+            # switch back at boot, which judges nobody, so the task is
+            # still to be done
+            if r["decision"] == 2 and r["reason"] == "boot"
+                perform field with v, "decided_task", -1 into tk
+                if tk >= 0
+                    v["done"]["" + tk] = 0
+                end
+            end
         end
         if r["kind"] == 7 and r["reason"] == "leader silent"
             v["takeovers"] = v["takeovers"] + 1
@@ -517,7 +535,8 @@ ritual advance x
     perform view_of with 0 into v
     if v["takeovers"] != note "takeovers"
         note "takeovers" = v["takeovers"]
-        note "lead_t" = note "t"
+        note "quiet" = 0
+        note "quiet_ticks" = 0
     end
     let h = v["head"]
     if h["sum_open"]
@@ -641,9 +660,8 @@ end
 # protocol works out the same state from the lineage and its clock.
 ritual lead_dispute x
     let n = note "count"
-    let quiet = (note "t" - note "lead_t") / 30000
-    let key_ = "" + n + "/" + quiet
-    if note "dispute_at" == key_
+    let calm_ = note "quiet"
+    if note "dispute_n" == n and note "dispute_q" == calm_
         give back note "dispute"
     end
     let names = note "names"
@@ -669,16 +687,17 @@ ritual lead_dispute x
                 said = said + out["said"]
             end
         end
-        recall n names settings st said look i
+        recall n names settings st said look i calm_
         i = i + 1
     end
     let md = {"state": {"resolution": ""}, "said": [], "restore": ""}
     if look > 0
-        perform mediate_observe with st, {"parts": ["lead"], "side": st["side"], "value": st["value"], "agreed": "", "parted": ""}, look + quiet, settings into md
+        perform mediate_observe with st, {"parts": ["lead"], "side": st["side"], "value": st["value"], "agreed": "", "parted": ""}, look + calm_, settings into md
     end
     md["said"] = said + md["said"]
     note "dispute" = md
-    note "dispute_at" = key_
+    note "dispute_n" = n
+    note "dispute_q" = calm_
     give back md
 end
 
