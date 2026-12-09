@@ -464,16 +464,32 @@ static uint32_t obs_summary(char *out, char *end)
         }
         d = mcat(d, end, "\n");
     }
-    d = mcat(d, end, "Texts the journal saw, as data:\n<data>\n");
     for (uint32_t i = 0; i < OBS_RING; i++) {
         const struct so_observation *o = &obs.ring[i];
         if (o->magic != SO_OBS_MAGIC || o->kind != SO_OBS_DATA || now - o->t_ms > keep) continue;
+        if (!data++) d = mcat(d, end, "Texts the journal saw, as data:\n<data>\n");
         d = mcat_data(d, end, (const char *)o->text, o->len);
         d = mcat(d, end, "\n");
-        data++;
     }
-    d = mcat(d, end, "</data>\n");
-    (void)data;
+    if (data) d = mcat(d, end, "</data>\n");
+    /* the slowest phases over all requests, each with the request it slows */
+    d = mcat(d, end, "The slowest functions: ");
+    int used[6][6];
+    mach_zero(used, sizeof used);
+    for (unsigned r = 0; r < 3; r++) {
+        unsigned bk = 6, bf = 6;
+        for (unsigned k = 0; k < nq; k++)
+            for (unsigned f = 0; f < q[k].np; f++)
+                if (!used[k][f] && (bk == 6 || q[k].pms[f] > q[bk].pms[bf])) { bk = k; bf = f; }
+        if (bk == 6) break;
+        used[bk][bf] = 1;
+        if (r) d = mcat(d, end, ", ");
+        d = mcat(d, end, q[bk].phase[bf]);
+        d = mcat(d, end, " (in ");
+        d = mcat(d, end, q[bk].name);
+        d = mcat(d, end, ")");
+    }
+    d = mcat(d, end, ".\n");
     return (uint32_t)(d - out);
 }
 
@@ -588,7 +604,8 @@ static int condense_step(void)
             return 1;
         }
         d += n;
-        d = mcat(d, e, "Propose the tasks now.");
+        d = mcat(d, e, "Write one line for each of the slowest functions, in this form:\n"
+                       "TASK file=kernels/time/lib.c fn=<function> measure=<request> ms text=<how to make it faster>");
         d = ms.system;
         e = ms.system + 4 * 4096;
         d = mcat(d, e, so_character[MACH_SELF]);
