@@ -1,0 +1,5 @@
+(in-package :lk)
+(check 'low (clamp -5 0 10) 0)
+(check 'high (clamp 50 0 10) 10)
+(check 'mid (clamp 7 0 10) 7)
+(check 'edge (clamp 10 0 10) 10)

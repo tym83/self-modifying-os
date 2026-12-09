@@ -1,0 +1,7 @@
+(in-package :lk)
+(let ((l (list 1 3 5)))
+  (check 'middle (insert-sorted 4 l) '(1 3 4 5))
+  (check 'front (insert-sorted 0 l) '(0 1 3 5))
+  (check 'back (insert-sorted 9 l) '(1 3 5 9))
+  (check 'unchanged l '(1 3 5)))
+(check 'empty (insert-sorted 2 nil) '(2))

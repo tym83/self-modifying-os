@@ -1,0 +1,19 @@
+```
+ritual quorum votes
+    let n = 0
+    let i = 1
+    while i <= length of votes
+        if votes[i] == "veto"
+            give back 0
+        end
+        if votes[i] == "accept"
+            n = n + 1
+        end
+        i = i + 1
+    end
+    if n >= 2
+        give back 1
+    end
+    give back 0
+end
+```

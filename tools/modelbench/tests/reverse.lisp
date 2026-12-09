@@ -1,0 +1,6 @@
+(in-package :lk)
+(let ((l (list 1 2 3 4)))
+  (check 'reverse (list-reverse l) '(4 3 2 1))
+  (check 'unchanged l '(1 2 3 4)))
+(check 'reverse-nil (list-reverse nil) nil)
+(check 'reverse-1 (list-reverse (list 7)) '(7))

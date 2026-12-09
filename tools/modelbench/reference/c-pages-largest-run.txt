@@ -1,0 +1,14 @@
+```c
+u32 pages_largest_free_run(void)
+{
+    u32 best = 0, cur = 0;
+    spin_lock(&pages_lock);
+    for (u32 i = 0; i < page_count; i++) {
+        cur = runs[i] ? 0 : cur + 1;
+        if (cur > best)
+            best = cur;
+    }
+    spin_unlock(&pages_lock);
+    return best;
+}
+```

@@ -1,0 +1,8 @@
+```lisp
+(defun bit-count (n)
+  (let ((c 0))
+    (while (> n 0)
+      (setq c (+ c (logand n 1)))
+      (setq n (ash n -1)))
+    c))
+```

@@ -1,0 +1,15 @@
+```diff
+--- a/protocol/protocol.amae
++++ b/protocol/protocol.amae
+@@ -769,6 +769,10 @@
+ ritual task_fits t, k
+     let mask = t["kernel"]
+     give back (mask / (1 + (k == 1) + 3 * (k == 2))) % 2 == 1
++end
++
++ritual twice x
++    give back x * 2
+ end
+ 
+ ritual choose_author t, target
+```

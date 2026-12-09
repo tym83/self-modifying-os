@@ -1,0 +1,18 @@
+```c
+void *memcpy(void *d, const void *s, usize n)
+{
+    u8 *dd = d;
+    const u8 *ss = s;
+    if ((((u64)dd | (u64)ss) & 7) == 0) {
+        while (n >= 8) {
+            *(u64 *)dd = *(const u64 *)ss;
+            dd += 8;
+            ss += 8;
+            n -= 8;
+        }
+    }
+    while (n--)
+        *dd++ = *ss++;
+    return d;
+}
+```

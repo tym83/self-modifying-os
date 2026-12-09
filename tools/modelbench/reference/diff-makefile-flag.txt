@@ -1,0 +1,13 @@
+```diff
+--- a/Makefile
++++ b/Makefile
+@@ -23,7 +23,7 @@
+ HO_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fpie -fvisibility=hidden \
+ 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-jump-tables \
+ 	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror $(REPRO)
+-TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno-pie -mcmodel=small \
++TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno-pie -mcmodel=small -fno-strict-aliasing \
+ 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
+ LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
+ 
+```

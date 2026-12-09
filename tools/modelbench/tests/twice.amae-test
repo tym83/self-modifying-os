@@ -1,0 +1,7 @@
+perform twice with 21 into a
+say "T: " + a
+perform twice with -4 into a
+say "T: " + a
+---
+T: 42
+T: -8

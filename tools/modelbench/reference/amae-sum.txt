@@ -1,0 +1,11 @@
+```
+ritual sum_of xs
+    let s = 0
+    let i = 1
+    while i <= length of xs
+        s = s + xs[i]
+        i = i + 1
+    end
+    give back s
+end
+```

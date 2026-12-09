@@ -1,0 +1,8 @@
+```lisp
+(defun list-reverse (l)
+  (let ((r nil))
+    (while (consp l)
+      (setq r (cons (car l) r))
+      (setq l (cdr l)))
+    r))
+```

@@ -1,0 +1,6 @@
+```lisp
+(defun insert-sorted (x l)
+  (if (or (null l) (<= x (car l)))
+      (cons x l)
+      (cons (car l) (insert-sorted x (cdr l)))))
+```

@@ -1,0 +1,13 @@
+```
+ritual count_accepts votes
+    let n = 0
+    let i = 1
+    while i <= length of votes
+        if votes[i] == "accept"
+            n = n + 1
+        end
+        i = i + 1
+    end
+    give back n
+end
+```

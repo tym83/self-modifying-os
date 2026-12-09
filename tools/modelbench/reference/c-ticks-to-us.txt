@@ -1,0 +1,6 @@
+```c
+u64 ticks_to_us(u64 ticks, u64 hz)
+{
+    return ticks / hz * 1000000 + ticks % hz * 1000000 / hz;
+}
+```

@@ -1,0 +1,4 @@
+```lisp
+(defun pages-for (bytes)
+  (ash (+ bytes 4095) -12))
+```

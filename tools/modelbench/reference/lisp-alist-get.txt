@@ -1,0 +1,6 @@
+```lisp
+(defun alist-get (key alist default)
+  (cond ((null alist) default)
+        ((= (car (car alist)) key) (cdr (car alist)))
+        (t (alist-get key (cdr alist) default))))
+```

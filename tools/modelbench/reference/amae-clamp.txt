@@ -1,0 +1,11 @@
+```
+ritual clamp x, lo, hi
+    if x < lo
+        give back lo
+    end
+    if x > hi
+        give back hi
+    end
+    give back x
+end
+```

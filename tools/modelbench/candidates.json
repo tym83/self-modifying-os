@@ -1,0 +1,16 @@
+[
+ {"id": "qwen2.5-coder-0.5b", "family": "qwen", "repo": "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF", "file": "qwen2.5-coder-0.5b-instruct-q8_0.gguf"},
+ {"id": "qwen2.5-coder-1.5b", "family": "qwen", "repo": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", "file": "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"},
+ {"id": "qwen2.5-coder-3b", "family": "qwen", "repo": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", "file": "qwen2.5-coder-3b-instruct-q4_k_m.gguf"},
+ {"id": "qwen3-1.7b", "family": "qwen", "repo": "Qwen/Qwen3-1.7B-GGUF", "file": "Qwen3-1.7B-Q8_0.gguf"},
+ {"id": "llama-3.2-1b", "family": "llama", "repo": "hugging-quants/Llama-3.2-1B-Instruct-Q8_0-GGUF", "file": "llama-3.2-1b-instruct-q8_0.gguf"},
+ {"id": "llama-3.2-3b", "family": "llama", "repo": "hugging-quants/Llama-3.2-3B-Instruct-Q4_K_M-GGUF", "file": "llama-3.2-3b-instruct-q4_k_m.gguf"},
+ {"id": "granite-4.0-350m", "family": "granite", "repo": "ibm-granite/granite-4.0-350m-GGUF", "file": "granite-4.0-350m-Q8_0.gguf"},
+ {"id": "granite-4.0-1b", "family": "granite", "repo": "ibm-granite/granite-4.0-1b-GGUF", "file": "granite-4.0-1b-Q4_K_M.gguf"},
+ {"id": "granite-4.2-3b", "family": "granite", "repo": "ibm-granite/granite-4.2-3b-GGUF", "file": "granite-4.2-3b-Q4_K_M.gguf"},
+ {"id": "smollm2-360m", "family": "smollm", "repo": "HuggingFaceTB/SmolLM2-360M-Instruct-GGUF", "file": "smollm2-360m-instruct-q8_0.gguf"},
+ {"id": "smollm2-1.7b", "family": "smollm", "repo": "HuggingFaceTB/SmolLM2-1.7B-Instruct-GGUF", "file": "smollm2-1.7b-instruct-q4_k_m.gguf"},
+ {"id": "smollm3-3b", "family": "smollm", "repo": "ggml-org/SmolLM3-3B-GGUF", "file": "SmolLM3-Q4_K_M.gguf"},
+ {"id": "gemma-3-1b", "family": "gemma", "repo": "ggml-org/gemma-3-1b-it-GGUF", "file": "gemma-3-1b-it-Q4_K_M.gguf"},
+ {"id": "ministral-3-3b", "family": "mistral", "repo": "mistralai/Ministral-3-3B-Instruct-2512-GGUF", "file": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"}
+]

@@ -1,0 +1,7 @@
+(in-package :lk)
+(let ((al (list (cons 1 10) (cons 2 20) (cons 2 99) (cons 5 50))))
+  (check 'first (alist-get 1 al 0) 10)
+  (check 'dup (alist-get 2 al 0) 20)
+  (check 'last (alist-get 5 al 0) 50)
+  (check 'missing (alist-get 7 al -1) -1)
+  (check 'empty (alist-get 7 nil 3) 3))

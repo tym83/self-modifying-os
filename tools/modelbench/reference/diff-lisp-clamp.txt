@@ -1,0 +1,14 @@
+```diff
+--- a/kernels/graph/pages.lisp
++++ b/kernels/graph/pages.lisp
+@@ -56,6 +56,9 @@
+       (pages-unlock))
+     result))
+ 
++(defun clamp (x lo hi)
++  (cond ((< x lo) lo) ((> x hi) hi) (t x)))
++
+ (defun pages-check ()
+   (dotimes (round 32)
+     (dotimes (i 64)
+```

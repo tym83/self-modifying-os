@@ -1,0 +1,26 @@
+```c
+void *page_alloc(u32 n)
+{
+    if (!n || n > page_count) return 0;
+    spin_lock(&pages_lock);
+    u32 best = 0, best_len = 0, i = 0;
+    while (i < page_count) {
+        if (runs[i]) { i++; continue; }
+        u32 s = i;
+        while (i < page_count && !runs[i]) i++;
+        u32 len = i - s;
+        if (len >= n && (!best_len || len < best_len)) { best = s; best_len = len; }
+    }
+    if (!best_len) {
+        spin_unlock(&pages_lock);
+        return 0;
+    }
+    runs[best] = n;
+    for (u32 j = 1; j < n; j++) runs[best + j] = 0xffffffffu;
+    pages_used += n;
+    spin_unlock(&pages_lock);
+    void *p = (void *)(page_base + (u64)best * 4096);
+    memset(p, 0, (usize)n * 4096);
+    return p;
+}
+```

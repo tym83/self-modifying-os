@@ -1,0 +1,10 @@
+perform sum_of with [1, 2, 3, 4] into a
+say "T: " + a
+perform sum_of with [] into a
+say "T: " + a
+perform sum_of with [-5, 5, 10] into a
+say "T: " + a
+---
+T: 10
+T: 0
+T: 10

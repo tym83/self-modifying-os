@@ -1,0 +1,10 @@
+perform clamp with 5, 1, 10 into a
+say "T: " + a
+perform clamp with -3, 1, 10 into a
+say "T: " + a
+perform clamp with 12, 1, 10 into a
+say "T: " + a
+---
+T: 5
+T: 1
+T: 10

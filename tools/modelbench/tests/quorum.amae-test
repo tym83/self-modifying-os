@@ -1,0 +1,13 @@
+perform quorum with ["accept", "accept", "reject"] into a
+say "T: " + a
+perform quorum with ["accept", "reject", "reject"] into a
+say "T: " + a
+perform quorum with ["accept", "accept", "veto"] into a
+say "T: " + a
+perform quorum with ["accept", "accept", "accept"] into a
+say "T: " + a
+---
+T: 1
+T: 0
+T: 0
+T: 1

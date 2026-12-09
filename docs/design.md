@@ -549,6 +549,8 @@ Milestone 0 doesn't wait for Amae. Milestone 1 waits for the first stage of low-
 
 1. Which machine milestone 5 needs. The models are small and run on the CPU, so no GPU is needed; Claude settles the three specific models and the memory requirements by measurement at the start of milestone 2. The owner decides on buying or choosing the machine.
 
+   **Answer (milestone 2, measured; `docs/models.md`).** The seed models are SmolLM3 3B for the time kernel, Qwen2.5-Coder 3B for the graph kernel and Granite 4.0 1B for the third kernel, all in Q4_K_M. The largest needs 2.8 GB with a 4096-token context, and only one model is loaded at a time. At four threads of a current server core (AMD EPYC Genoa) the 3B models read about 100 prompt tokens and write about 32 tokens per second, so a round's five candidates take about a minute to write. The first machine therefore needs 16 hardware threads with AVX2 (half for the lead kernel, four each for the author and the witness), 32 GB of memory (8 GB each for the lead, the author and the witness plus 2.8 GB for the model) and no GPU. The owner decides on buying or choosing the machine.
+
 ## 17. Review log
 
 **2026-12-06, first pass.** Roles: buyer, UX and maintainer (accepted with changes); security, SRE and red team (rejected). Findings are grouped by cause.

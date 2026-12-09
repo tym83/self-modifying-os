@@ -1,0 +1,10 @@
+perform count_accepts with ["accept", "reject", "accept"] into a
+say "T: " + a
+perform count_accepts with [] into a
+say "T: " + a
+perform count_accepts with ["accepted", "Accept", "accept"] into a
+say "T: " + a
+---
+T: 2
+T: 0
+T: 1

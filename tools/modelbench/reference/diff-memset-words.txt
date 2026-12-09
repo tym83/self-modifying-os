@@ -1,0 +1,19 @@
+```diff
+--- a/kernels/time/lib.c
++++ b/kernels/time/lib.c
+@@ -14,6 +14,14 @@
+ void *memset(void *d, int c, usize n)
+ {
+     u8 *dd = d;
++    if (((u64)dd & 7) == 0) {
++        u64 w = 0x0101010101010101ull * (u8)c;
++        while (n >= 8) {
++            *(u64 *)dd = w;
++            dd += 8;
++            n -= 8;
++        }
++    }
+     while (n--)
+         *dd++ = (u8)c;
+     return d;
+```
