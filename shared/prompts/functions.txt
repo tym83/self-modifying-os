@@ -1,0 +1,7 @@
+memcpy	kernels/time/lib.c
+memset	kernels/time/lib.c
+memcmp	kernels/time/lib.c
+crc32c	kernels/time/lib.c
+sha256	kernels/time/lib.c
+page_alloc	kernels/time/pages.c
+page_free	kernels/time/pages.c

@@ -509,6 +509,20 @@ static void condense_line(const char *s, size_t n)
     const char *f, *fn, *m, *t;
     size_t fl = prot_field(s, n, "file", &f), nl = prot_field(s, n, "fn", &fn);
     size_t ml = prot_field(s, n, "measure", &m), tl = prot_field(s, n, "text", &t);
+    /* a function the requests time is defined in the file the prompt's map
+       names: a line that names the function but mangles or leaves out the
+       file gets the file from the same map */
+    for (unsigned i = 0; nl && i < SO_TASK_FN_COUNT; i++) {
+        size_t l = mlen(so_task_fns[i].fn);
+        int listed_file = 0;
+        for (unsigned k = 0; k < SO_TASK_FILES_COUNT && fl; k++)
+            listed_file |= mlen(so_task_files[k]) == fl && mach_same(so_task_files[k], f, fl);
+        if (l == nl && mach_same(so_task_fns[i].fn, fn, nl) && !listed_file) {
+            f = so_task_fns[i].file;
+            fl = mlen(f);
+            mach_print("JOURNAL kernel=%s condense: %s is in %s\n", mach_kname(MACH_SELF), so_task_fns[i].fn, f);
+        }
+    }
     while (tl && (t[tl - 1] == ' ' || t[tl - 1] == '`' || t[tl - 1] == '\r')) tl--;
     while (ml && (m[ml - 1] == ' ' || m[ml - 1] == '`')) ml--;
     if (!fl || !nl || !tl) { mach_print("JOURNAL kernel=%s condense line without file, fn or text\n", mach_kname(MACH_SELF)); return; }

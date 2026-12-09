@@ -59,6 +59,12 @@ def main():
     out.append(f"static const char so_review_rules[] = {c(text('review.txt'))};")
     out.append(f"static const char so_review_question[] = {c(text('review-question.txt'))};")
     out.append(f"static const char so_condense_rules[] = {c(text('condense.txt'))};")
+    # the functions the journal's requests time, and the files that define them
+    fns = [line.split("\t") for line in text("functions.txt").splitlines() if line.strip()]
+    out.append("struct so_task_fn { const char *fn, *file; };")
+    out.append(f"#define SO_TASK_FN_COUNT {len(fns)}u")
+    out.append("static const struct so_task_fn so_task_fns[] = {" + ", ".join(
+        "{" + c(f) + ", " + c(p) + "}" for f, p in fns) + "};")
     # the protected areas: not a prompt and not changeable by a round
     # (shared/protected.txt names shared/ nowhere among its files)
     prot = {"file": [], "code": [], "text": []}
