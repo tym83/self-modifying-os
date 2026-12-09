@@ -86,7 +86,7 @@ struct model_state {
     int step;
     unsigned cand, ncand;
     uint32_t mail;
-    struct { int32_t status; uint8_t source[32], image[32], tool[32]; uint32_t size; char why[64]; } res[MODEL_MAX_CAND];
+    struct { int32_t status; uint8_t source[32], image[32], tool[32]; uint32_t size; char why[64]; int same; } res[MODEL_MAX_CAND];
     char task[256];
     char file[96], fn[48], kind[8];
     unsigned chosen;
@@ -472,6 +472,58 @@ static void author_user(unsigned c)
     }
 }
 
+/* the next character of a definition as the compiler sees it: blanks,
+   comments and, in C, casts to a plain type name are left out, so an
+   answer that only restyles the current definition compares equal */
+static const char *norm_next(const char *p, const char *end, int c_kind)
+{
+    for (;;) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (p + 1 < end && p[0] == '/' && p[1] == '/') { while (p < end && *p != '\n') p++; continue; }
+        if (p + 1 < end && p[0] == '/' && p[1] == '*') {
+            p += 2;
+            while (p + 1 < end && !(p[0] == '*' && p[1] == '/')) p++;
+            p = p + 2 < end ? p + 2 : end;
+            continue;
+        }
+        if (!c_kind && p < end && *p == ';') { while (p < end && *p != '\n') p++; continue; }
+        if (c_kind && p < end && *p == '(') {
+            const char *q = p + 1;
+            while (q < end && *q == ' ') q++;
+            const char *w = q;
+            while (q < end && ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) q++;
+            int word = q > w;
+            while (q < end && (*q == ' ' || *q == '*')) q++;
+            if (word && q < end && *q == ')' && q + 1 < end && q[1] != ';' && q[1] != '{' && q[1] != ')' &&
+                (w[0] == 'u' || w[0] == 'i' || w[0] == 'c' || w[0] == 'v' || w[0] == 's')) {
+                p = q + 1;
+                continue;
+            }
+        }
+        return p;
+    }
+}
+
+/* whether the answer's code block is the current definition again */
+static int same_as_current(const char *answer, size_t n)
+{
+    const char *a = mfind(answer, "```");
+    if (!a) return 0;
+    while (*a && *a != '\n') a++;
+    const char *ae = mfind(a, "```");
+    if (!ae) ae = answer + n;
+    const char *b = ms.src, *be = ms.src + mlen(ms.src);
+    int ck = ms.kind[0] == 'c';
+    for (;;) {
+        a = norm_next(a, ae, ck);
+        b = norm_next(b, be, ck);
+        if (a >= ae || b >= be) return a >= ae && b >= be;
+        if (*a != *b) return 0;
+        a++;
+        b++;
+    }
+}
+
 static int author_step(void)
 {
     struct mach_local *l = ms.l;
@@ -541,6 +593,7 @@ static int author_step(void)
             ms.step = 3;
             return 1;
         }
+        ms.res[ms.cand].same = same_as_current(ms.out, (size_t)n);
         /* the candidate goes to the build service as a change of one definition */
         char p[64];
         char *d = mcat(p, p + 64, ms.file);
@@ -576,7 +629,10 @@ static int author_step(void)
         mach_hex(h, ms.res[c].image, 8);
         mach_print("MODEL kernel=%s candidate=%u built=%s image=%s%s%s\n", mach_kname(MACH_SELF), c + 1,
                    m->status ? "no" : "yes", m->status ? "-" : h, m->status ? " why=" : "", m->status ? ms.res[c].why : "");
-        if (!m->status && ms.chosen == MODEL_MAX_CAND) ms.chosen = c;
+        /* the first candidate that builds and changes the definition; one
+           that only restyles it is taken when no other builds */
+        if (!m->status && (ms.chosen == MODEL_MAX_CAND || (ms.res[ms.chosen].same && !ms.res[c].same)))
+            ms.chosen = c;
         ms.cand++;
         ms.step = 3;
         return 1;
@@ -599,6 +655,7 @@ static int author_step(void)
             d = mcat(d, e, " technique=");
             d = mcat(d, e, so_constraints[ms.cons[c]].name);
             d = mcat(d, e, ms.res[c].status ? " built=no" : " built=yes");
+            if (ms.res[c].same) d = mcat(d, e, " unchanged");
             if (c == ms.chosen) d = mcat(d, e, " chosen");
         }
         r->trust_length = (uint32_t)(d - (char *)note);
