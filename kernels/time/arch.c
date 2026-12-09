@@ -86,8 +86,11 @@ void isr_dispatch(struct frame *f)
     int s = cpu_slot();
     if (f->vec == SO_VEC_TIMER) {
         cpu_ctr[s].timer++;
-        /* Liveness remains visible while the executor is inside Wasm/replay. */
-        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0) {
+        /* Liveness stays visible while the executor is inside a module call or
+           replay, but only while its main loop has taken its heartbeat step
+           within WEDGE_TICKS ticks (spec section 3). */
+        if (s == 0 && cpu_ctr[s].timer % SO_TICK_HZ == 0 &&
+            cpu_ctr[s].timer - heartbeat_step_tick <= SO_WEDGE_TICKS) {
             volatile struct so_status *status = (void *)SO_STATUS_BASE;
             status->beat++;
         }
@@ -152,9 +155,18 @@ void paging_build(const struct so_ptable *t, u8 self)
             w = t->leader == self;
         if (!rd)
             continue;
-        u64 flags = (w ? PTE_W : 0) | (r->type == SO_REGION_LAPIC ? PTE_UC : 0);
+        u64 flags = (w ? PTE_W : 0) | (r->type == SO_REGION_LAPIC || r->type == SO_REGION_DEVICE ? PTE_UC : 0);
         for (u64 a = r->base; a < r->base + r->size; a += 4096)
             map_4k(a, flags);
+    }
+}
+
+/* The lineage disk registers become writable for a new owner. */
+void paging_make_writable(u64 base, u64 size)
+{
+    for (u64 a = base & ~0xFFFull; a < base + size; a += 4096) {
+        map_4k(a, PTE_W | PTE_UC);
+        __asm__ volatile("invlpg (%0)" ::"r"(a) : "memory");
     }
 }
 

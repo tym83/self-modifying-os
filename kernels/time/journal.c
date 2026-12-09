@@ -15,7 +15,13 @@
 #define JHDR_MAGIC 0x4C414E524E4A4C45ull
 
 enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC, J_WORK, J_RESULT,
-       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER };
+       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER, J_ANSWER };
+
+/* J_ANSWER: the machinery's answer to a request of time's protocol module */
+struct j_answer {
+    u32 id, len;
+    u8 bytes[SO_LINEAGE_RECORD_SIZE + 64];
+};
 
 struct work {
     u64 id, input, result;
@@ -85,7 +91,7 @@ struct state {
     u32 module_bytes, module_crc;
 };
 
-enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE };
+enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE };
 
 static struct state st;
 static int replaying;
@@ -118,7 +124,8 @@ static void execute_work(const struct work *w)
     __atomic_store_n(&completion_ready, 1, __ATOMIC_RELEASE);
 }
 
-static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "table" : "?"; }
+static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "graph-b" : "?"; }
+static void heartbeat_step(void);
 static unsigned third(unsigned a, unsigned b) { return 3 - a - b; }
 
 static u64 align8(u64 v) { return (v + 7) & ~7ull; }
@@ -159,6 +166,8 @@ static void parse_line(void)
     } else if (!memcmp(l, "halt", 4)) {
         st.cmd = CMD_HALT;
         st.halts++;
+    } else if (!memcmp(l, "wedge", 5)) {
+        st.cmd = CMD_WEDGE;
     } else if (!memcmp(l, "stat", 4)) {
         st.cmd = CMD_STAT;
     } else if (!memcmp(l, "baseline", 8)) {
@@ -216,6 +225,12 @@ static void fold(const struct jentry *e)
         wasm_work(7, (u64)(uintptr_t)e->payload);
         st.module_hash = wasm_state_hash();
         break;
+    case J_ANSWER: {
+        const struct j_answer *a = (const void *)e->payload;
+        wasm_replay_mode(module_replay, st.hears);
+        protocol_answer(a->id, a->bytes, a->len);
+        break;
+    }
     case J_WORK:
         if (st.pending.id) panic("overlapping journal work");
         memcpy(&st.pending, e->payload, sizeof st.pending);
@@ -248,6 +263,9 @@ static void fold(const struct jentry *e)
                 if (alive(&st.peer[k]))
                     h |= 1u << k;
             st.hears = h;
+            /* replaying the journal is the main loop's work: it keeps the
+               beat word moving although replay sends no letters */
+            if (replaying) heartbeat_step();
         }
         break;
     }
@@ -275,8 +293,21 @@ static void fold(const struct jentry *e)
         struct peer_state *p = &st.peer[h->src % 3];
         p->letters++;
         p->last_seq = h->seq;
+        if (h->kind == SO_LETTER_KIND_PROTOCOL) {
+            wasm_replay_mode(module_replay, st.hears);
+            protocol_letter(h->src, pl, h->payload_len);
+            break;
+        }
         if (h->kind != SO_LETTER_KIND_SYSTEM)
             break;
+        if (h->type == SO_TYPE_MACHINE_ANS && h->payload_len >= sizeof(struct so_machine_header)) {
+            const struct so_machine_header *mh = (const void *)pl;
+            if (mh->origin == SO_KERNEL_TIME && mh->length == h->payload_len - sizeof *mh) {
+                wasm_replay_mode(module_replay, st.hears);
+                protocol_answer(mh->request, pl + sizeof *mh, mh->length);
+            }
+            break;
+        }
         if (h->type == SO_TYPE_DATA) {
             int ok = h->payload_len == SO_DATA_PAYLOAD;
             for (u32 i = 0; ok && i < h->payload_len; i++)
@@ -315,6 +346,7 @@ static void fold(const struct jentry *e)
         u64 now = st.ticks * (1000000000 / SO_TICK_HZ);
         if (e->type == J_TICK) {
             for (unsigned i = 0; i < 10; i++) wasm_work(1, now);
+            protocol_step(now);
         } else wasm_work(st.cmd == CMD_BASELINE ? 2 : st.cmd_arg ? 8 : 3, now);
         st.module_hash = wasm_state_hash();
     }
@@ -333,13 +365,94 @@ static void publish(void)
 }
 
 /* ---- effects (live only) ---- */
-static void send_to(unsigned k, u16 type, const void *p, u32 len)
+
+/* System letters that met a full ring wait here, in order, until the ring has
+   room (spec section 2): they are never dropped. A queued heartbeat is
+   refreshed by a newer one instead of queueing a stale view behind it. */
+#define PENDING_MAX 32
+struct pending_letter {
+    u16 type;
+    u8 kind;
+    u8 pad;
+    u32 len;
+    u8 payload[SO_LETTER_MAX_PAYLOAD];
+};
+static struct pending_letter pending[3][PENDING_MAX];
+static unsigned pending_count[3];
+
+static int pending_flush(unsigned k)
 {
-    if (ring_send(&out_ring[k], SO_LETTER_KIND_SYSTEM, type, p, len, TIME_GENERATION) == 0) {
+    unsigned sent = 0;
+    while (sent < pending_count[k]) {
+        struct pending_letter *l = &pending[k][sent];
+        if (ring_send(&out_ring[k], l->kind, l->type, l->payload, l->len, TIME_GENERATION))
+            break;
         self_status->sent[k]++;
+        sent++;
+    }
+    if (sent) {
+        pending_count[k] -= sent;
+        for (unsigned i = 0; i < pending_count[k]; i++)
+            pending[k][i] = pending[k][i + sent];
         ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
     }
+    return pending_count[k] == 0;
 }
+
+static void send_letter(unsigned k, u8 kind, u16 type, const void *p, u32 len)
+{
+    if (pending_flush(k) && ring_send(&out_ring[k], kind, type, p, len, TIME_GENERATION) == 0) {
+        self_status->sent[k]++;
+        ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
+        return;
+    }
+    struct pending_letter *l = 0;
+    if (type == SO_TYPE_HEARTBEAT && kind == SO_LETTER_KIND_SYSTEM)
+        for (unsigned i = 0; i < pending_count[k]; i++)
+            if (pending[k][i].type == SO_TYPE_HEARTBEAT && pending[k][i].kind == SO_LETTER_KIND_SYSTEM)
+                l = &pending[k][i];
+    if (!l) {
+        if (pending_count[k] == PENDING_MAX)
+            panic("system letter queue overflow");
+        l = &pending[k][pending_count[k]++];
+    }
+    l->type = type;
+    l->kind = kind;
+    l->len = len;
+    memcpy(l->payload, p, len);
+}
+
+static void send_to(unsigned k, u16 type, const void *p, u32 len)
+{
+    send_letter(k, SO_LETTER_KIND_SYSTEM, type, p, len);
+}
+
+void time_send_system(unsigned k, u16 type, const void *p, u32 len)
+{
+    if (k < 3 && k != SO_KERNEL_TIME)
+        send_to(k, type, p, len);
+}
+
+/* Answers from the machinery wait here until the recorder journals them. */
+#define ANSWER_BOX 16
+static struct j_answer answer_box[ANSWER_BOX];
+static volatile u64 answer_head, answer_tail;
+
+void time_post_answer(u32 id, const u8 *p, u32 len)
+{
+    while (answer_head - __atomic_load_n(&answer_tail, __ATOMIC_ACQUIRE) == ANSWER_BOX)
+        cpu_relax();
+    struct j_answer *a = &answer_box[answer_head % ANSWER_BOX];
+    a->id = id;
+    a->len = len > sizeof a->bytes ? (u32)sizeof a->bytes : len;
+    memcpy(a->bytes, p, a->len);
+    __atomic_store_n(&answer_head, answer_head + 1, __ATOMIC_RELEASE);
+    ho_send_ipi(ptable->parts[SO_KERNEL_TIME].apic_ids[1], SO_VEC_WAKE);
+}
+
+/* The timer value of the executor at its last heartbeat step (spec section 3). */
+volatile u64 heartbeat_step_tick;
+static void heartbeat_step(void) { heartbeat_step_tick = cpu_ctr[0].timer; }
 
 /* Sender side: reset requests, space notices, data burst and stream. */
 static void effects_send(void)
@@ -350,6 +463,8 @@ static void effects_send(void)
             kprintf("RESET ring=time->%s epoch=%u\n", kname(k), r->h->epoch);
         ring_space_seen(r, &EFFECTS->space_seen[k]);
         if (ptable->parts[k].state != SO_PART_RUNNING)
+            continue;
+        if (!pending_flush(k))
             continue;
         /* 1000 data letters as fast as the ring takes them (the ring holds
            256, so the burst always meets a full ring), then a steady stream
@@ -385,6 +500,7 @@ static void effects_tick(void)
 {
     effects_send();
     if (st.ticks % SO_TICK_HZ == 0) {
+        heartbeat_step();
         self_status->hears = st.hears;
         struct so_heartbeat hb = {st.beat, st.hears, TIME_GENERATION};
         for (unsigned k = 1; k < 3; k++)
@@ -396,7 +512,7 @@ static void effects_tick(void)
             self_status->resets[k] = st.peer[k].resyncs;
         }
         kprintf("HB kernel=time t=%lu beat=%lu hears=time%s%s\n", st.ticks / SO_TICK_HZ, st.beat,
-                (st.hears & 2) ? ",graph" : "", (st.hears & 4) ? ",table" : "");
+                (st.hears & 2) ? ",graph" : "", (st.hears & 4) ? ",graph-b" : "");
         kprintf("STAT kernel=time t=%lu recv_graph=%lu recv_table=%lu sent_graph=%lu sent_table=%lu "
                 "stream_graph=%lu stream_table=%lu seq_graph=%lu seq_table=%lu\n",
                 st.ticks / SO_TICK_HZ, st.peer[1].letters, st.peer[2].letters, self_status->sent[1],
@@ -433,6 +549,16 @@ static void effects(const struct jentry *e)
     }
     case J_TICK:
         effects_tick();
+        /* what the protocol module asked for in this entry */
+        for (unsigned i = 0; i < proto_nout; i++)
+            if (proto_out[i].to < 3 && proto_out[i].to != SO_KERNEL_TIME &&
+                ptable->parts[proto_out[i].to].state == SO_PART_RUNNING)
+                send_letter(proto_out[i].to, SO_LETTER_KIND_PROTOCOL, 0, proto_out[i].bytes, proto_out[i].len);
+        for (unsigned i = 0; i < proto_nreq; i++)
+            if (machine_submit(&proto_req[i]))
+                kprintf("MACHINE kernel=time request %u refused: queue full\n", proto_req[i].id);
+        proto_nout = proto_nreq = 0;
+        machine_poll();
         break;
     case J_IPI:
         effects_send();
@@ -448,6 +574,8 @@ static void effects(const struct jentry *e)
             kprintf("REPORT kernel=time from=%s ring=%s->%s reason=%u epoch=%u seq=%lu\n", kname(h->src),
                     kname(c->ring_src), kname(c->ring_dst), c->reason, c->epoch, c->seq);
         }
+        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ)
+            machine_serve(e->payload + sizeof *h, h->payload_len);
         if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_BOOT)
             kprintf("PEER kernel=time peer=%s gen=%u booted\n", kname(h->src), h->sender_gen);
         break;
@@ -458,8 +586,8 @@ static void effects(const struct jentry *e)
         struct so_corrupt_report c = {r->src, SO_KERNEL_TIME, (u8)r->reason, 0, r->epoch,
                                       in_ring[r->src % 3].c->last_seq};
         unsigned to = third(r->src, SO_KERNEL_TIME);
-        if (ptable->parts[to].state != SO_PART_RUNNING)
-            to = r->src; /* third partition empty: report over the reverse ring */
+        if (ptable->parts[to].state != SO_PART_RUNNING || !alive(&st.peer[to]))
+            to = r->src; /* third kernel not running or silent: report over the reverse ring */
         send_to(to, SO_TYPE_CORRUPT, &c, sizeof c);
         ho_send_ipi(ptable->parts[r->src % 3].wake_apic, SO_VEC_LETTER);
         break;
@@ -480,6 +608,13 @@ static void effects(const struct jentry *e)
         }
     } else if (st.cmd == CMD_HALT) {
         do_halt();
+    } else if (st.cmd == CMD_WEDGE) {
+        /* test of the liveness rule: the main loop stops with interrupts on;
+           the timer interrupt keeps arriving but must not advance the beat */
+        kprintf("WEDGE kernel=time main loop spins with interrupts enabled\n");
+        irq_on();
+        for (;;)
+            cpu_relax();
     } else if (st.cmd == CMD_STAT) {
         kprintf("STATE kernel=time entries=%lu ticks=%lu beat=%lu\n", st.entries, st.ticks, st.beat);
     }
@@ -506,6 +641,16 @@ void executor_main(const struct so_bootinfo *bi, int cold)
     }
     u64 off = 0;
     memset(&st, 0, sizeof st);
+    /* with a lineage disk every kernel runs the protocol module (spec section 10) */
+    int disk = 0;
+    for (unsigned i = 0; i < ptable->ndevice; i++)
+        if (ptable->devices[i].type == SO_DEV_VIRTIO_BLK) disk = 1;
+    const struct so_image *pm = image_find(ptable, (u8)SO_IMAGE_PROTOCOL, 1);
+    if (disk && pm) {
+        wasm_replay_mode(!cold, 1);
+        int rc = protocol_open((const u8 *)pm->base, (u32)pm->size, 0);
+        kprintf("PROTOCOL kernel=time start rc=%d bytes=%lu\n", rc, pm->size);
+    }
     if (cold) {
         memset((void *)JOURNAL_BASE, 0, 0x2000);
         JHDR->magic = JHDR_MAGIC;
@@ -544,6 +689,10 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         for (unsigned k = 1; k < 3; k++)
             ring_sender_init(&out_ring[k]);
         self_status->state = SO_STATE_RUNNING;
+        /* tell every running peer that the rings restart (spec section 2) */
+        for (unsigned k = 1; k < 3; k++)
+            if (ptable->parts[k].state == SO_PART_RUNNING)
+                send_to(k, SO_TYPE_BOOT, 0, 0);
     }
     /* Recover a dispatch whose completion was not committed before the halt.
        Inspect the entire committed tail, including entries past the published
@@ -568,6 +717,9 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         execute_work(&dispatch);
     recorder_tick_base = last_tick;
     rec_lt = JHDR->count;
+    /* the leader owns the lineage disk; after a cold UEFI boot it also
+       records what the loader did with the marks */
+    machine_init(cold && uefi_boot ? &boot_state : 0);
     boot_release_recorder();
 
     for (;;) {
@@ -600,7 +752,7 @@ static int record_module_snapshot(u64 *seen)
 {
     const struct so_snapshot *latest = 0;
     u64 sequence = *seen;
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < 2 * SO_KERNEL_COUNT; i++) {
         const struct so_snapshot *s = (const void *)(uintptr_t)(SO_CONTEXT_BASE + i * SO_SNAPSHOT_SLOT_SIZE);
         u64 n = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
         if (s->magic == SO_SNAPSHOT_MAGIC && n > sequence) { latest = s; sequence = n; }
@@ -715,6 +867,12 @@ void recorder_main(void)
             }
             if (consumed && ring_space_notice(r))
                 ho_send_ipi(ptable->parts[k].wake_apic, SO_VEC_LETTER);
+        }
+        while (answer_tail != __atomic_load_n(&answer_head, __ATOMIC_ACQUIRE)) {
+            const struct j_answer *a = &answer_box[answer_tail % ANSWER_BOX];
+            j_append(J_ANSWER, a, (u16)(8 + a->len));
+            __atomic_store_n(&answer_tail, answer_tail + 1, __ATOMIC_RELEASE);
+            appended = 1;
         }
         if (work_inflight && __atomic_load_n(&completion_ready, __ATOMIC_ACQUIRE)) {
             j_append(J_RESULT, &completed, sizeof completed);

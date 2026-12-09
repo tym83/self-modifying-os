@@ -27,6 +27,11 @@ set(SHARED_PLATFORM_CONFIG "${CMAKE_CURRENT_LIST_DIR}/selfos.cmake")
 # Callbacks enter Lisp, whose CPU block and value stack live in R14/R15.
 # Reserve them throughout native frames, not only at the outer SysV boundary.
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -ffixed-r14 -ffixed-r15 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DNDEBUG")
+# reproducible builds: no build path inside the image
+get_filename_component(SELFOS_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffile-prefix-map=${SELFOS_ROOT}=.")
+set(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>")
+set(CMAKE_C_ARCHIVE_FINISH "<CMAKE_RANLIB> -D <TARGET>")
 include(${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
 execute_process(COMMAND python3 "${CMAKE_CURRENT_LIST_DIR}/../../../tools/restrict-wasm.py" wamr COMMAND_ERROR_IS_FATAL ANY)
 list(FILTER WAMR_RUNTIME_LIB_SOURCE EXCLUDE REGEX "/wasm_loader\\.c$")

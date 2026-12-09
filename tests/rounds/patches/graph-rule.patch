@@ -1,0 +1,46 @@
+A new rewrite rule in the graph kernel: every fifth beat the clock sends a
+greeting agent to the shell, and the new rule shell x greet prints it.
+
+--- a/kernels/graph/net.lisp
++++ b/kernels/graph/net.lisp
+@@ -40,6 +40,7 @@
+ (defconstant +k-takeover+ 15)
+ (defconstant +k-module+ 16)
+ (defconstant +k-module-step+ 17)
++(defconstant +k-greet+ 18)
+ 
+ ;;; named free ports
+ (defconstant +p-clock+ 0)
+--- a/kernels/graph/kernel.lisp
++++ b/kernels/graph/kernel.lisp
+@@ -200,6 +200,10 @@
+           (setf (node-aux dup 0) (+ +p-inbox+ (peer-a)))
+           (setf (node-aux dup 1) (+ +p-inbox+ (peer-b)))
+           (setq acts (cons (act-pair probe dup) acts)))
++        (when (= (rem beat 5) 0)
++          (let ((g (new-agent +k-greet+)))
++            (setf (node-d g 0) beat)
++            (setq acts (cons (act-connect +p-shell+ g) acts))))
+         (report-second clock now beat)))
+     acts))
+ 
+@@ -474,6 +478,11 @@
+       (setq i (+ i 1)))
+     (and ok (null w))))
+ 
++;;; shell x greet: the rule this candidate adds
++(defun rule-shell-greet (shell g)
++  (say "GREET kernel=" (:str (self-name)) " gen=" +generation+ " rule=shell-greet beat=" (node-d g 0))
++  (list (act-free g) (act-park +p-shell+ shell)))
++
+ (defun rule-shell-line (shell line)
+   (let ((words (split-words (line-text-addr line) (node-d line 0)))
+         (acts (list (act-free line) (act-park +p-shell+ shell))))
+@@ -614,6 +623,7 @@
+        ((and (= ka +k-shell+) (= kb +k-line+)) (rule-shell-line a b))
+        ((and (= ka +k-supervisor+) (= kb +k-takeover+)) (rule-supervisor-takeover a b))
+        ((and (= ka +k-module+) (= kb +k-module-step+)) (rule-module-step a b))
++       ((and (= ka +k-shell+) (= kb +k-greet+)) (rule-shell-greet a b))
+        (t (say "RULE kernel=graph no rule for kinds " ka " and " kb)
+           (list (act-free a) (act-free b)))))))
+ 

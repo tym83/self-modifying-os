@@ -12,3 +12,5 @@
 /tools/check-shared.sh @tym83
 /Makefile @tym83
 /CLAUDE.md @tym83
+/tools/checker/ @tym83
+/tools/build-service.py @tym83

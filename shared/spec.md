@@ -1,10 +1,12 @@
-# Shared contracts of the kernels (milestone 0)
+# Shared contracts of the kernels (milestones 0 to 1)
 
 The machine is laid out for three kernels: `time` (C), `graph` (Lisp) and a
 third kernel that will be written in Amae and joins later (its partition is
-called `table` in the constants). At milestone 0 the third partition is
-reserved and empty: its CPUs, memory, serial port and rings are described in
-the partition table, but no image runs there. The kernels share no code
+called `table` in the constants). In the milestone 0 and 0.5 configurations
+the third partition is reserved and empty: its CPUs, memory, serial port and
+rings are described in the partition table, but no image runs there. From
+milestone 1 an interim kernel runs there until the Amae kernel joins (section
+13). The kernels share no code
 except the handoff blob. What they share are the contracts below: the
 partition table, the letter rings, the heartbeat and the handoff calling
 convention. Every number and every structure layout is defined exactly once,
@@ -22,7 +24,9 @@ shares no code generator with the C kernel. When the graph kernel gains its
 WebAssembly engine, that engine is WAMR (classic interpreter, written in C)
 linked in as an object, not wasmi.
 
-Kernel IDs: `time` = 0, `graph` = 1, `table` (the third partition) = 2.
+Kernel IDs: `time` = 0, `graph` = 1, `table` (the third partition) = 2. While
+the interim kernel of section 13 runs in the third partition, kernel 2 is
+called `graph-b` in serial output.
 A partition is `PART_RUNNING`, `PART_STOPPED` (between a stop and a start)
 or `PART_EMPTY` (reserved, no kernel yet).
 
@@ -53,9 +57,10 @@ otherwise.
 | status page of kernel *k* | `0x50001000 + k*0x1000` | *k* | all |
 | ring *s*→*d*, producer part | see section 2 | *s* | *d* |
 | ring *s*→*d*, consumer page | see section 2 | *d* | *s* |
-| time snapshot slots | `0x50100000`–`0x50500000` | time | all |
-| graph snapshot slots | `0x50500000`–`0x50900000` | graph | all |
+| snapshot slots of kernel *k* | `0x50100000 + k*0x400000`, 4 MiB | *k* | all |
 | image store | `0x51000000`–`0x54000000` | leader at cold boot | all |
+| build mailbox of kernel *k* (section 11) | `0x54000000 + k*0x800000`, 8 MiB | *k* | *k* only |
+| registers of the lineage disk (section 9) | PCI BAR of the device | disk owner | disk owner only |
 
 Inside every partition the first megabyte is reserved for the handoff
 contract (section 4): identity page tables built by the starter at offset 0,
@@ -67,17 +72,32 @@ at `base + PART_IMAGE_OFFSET`.
 Before writing or changing the table the leader checks it for overlaps: no
 APIC ID in two partitions, no two partition memory ranges intersecting, no
 shared region intersecting a partition, no device in two partitions. A table
-that fails the check is not written. The table carries `crc` (CRC32C of the
-whole page with the field zeroed) and `change` (incremented on every change).
+that fails the check is not written. The table carries `crc` (CRC32C over
+exactly `sizeof(so_ptable)` bytes from `PTABLE_ADDR`, with the field zeroed;
+the rest of the page is not covered) and `change` (incremented on every
+change).
 At milestone 0 the leader is `time` and the successor is `graph`. The
 successor keeps a private copy of the table; after a takeover it becomes the
 leader and writes the table itself, and the restarted kernel becomes the
 successor.
 
 The image store keeps pristine copies of the ELF images that may be started
-in a partition (`time` gen 1, `graph` gen 1, `graph` gen 2),
-described by `so_image` entries of the table. Restarts always copy from the
-store, never from a running partition.
+in a partition (from the ISO: `time` gen 1, `graph` gen 1, `graph` gen 2; from
+the boot disk of section 9: the generation of each kernel that the boot slots
+select), described by `so_image` entries of the table. An entry whose `kernel`
+is `IMAGE_PROTOCOL` holds the WebAssembly protocol module (section 10) instead
+of an ELF image. Restarts always copy from the store, never from a running
+partition. A partition whose kernel has an image in the store is started by
+the leader at cold boot; a partition without one stays `PART_EMPTY`.
+
+Devices are listed in `devices[]` with an owner. A 16550 port belongs to its
+partition, the PM timer to all kernels. `DEV_VIRTIO_BLK` is the lineage disk
+of section 9: `port` holds its PCI address (bus << 8 | device << 3 |
+function), `mmio` the physical base of the BAR that holds its virtio
+structures, and `owner` the kernel allowed to drive it, which is always the
+current leader. `DEV_RESET` is the ACPI reset register taken from the FADT
+(`port` the I/O port, `mmio` the value to write); every kernel may use it, and
+only for the machine rollback of section 9.
 
 ## 2. Letters
 
@@ -121,7 +141,10 @@ which drained the ring in between is not missed) and goes back to its other
 work. A receiver that consumed at least one letter and sees `waiting != 0`
 increments `space_notices` in its consumer page and sends a fixed IPI with
 vector `VEC_LETTER` to the sender's `wake_apic`. The sender, on any wake-up
-where `space_notices` changed, clears `waiting` and retries. `TYPE_DATA`
+where `space_notices` changed, clears `waiting` and retries. This applies to
+every letter, system letters included: a heartbeat, report or machine request
+that meets a full ring stays queued in the sender and is sent after the space
+signal, never dropped. `TYPE_DATA`
 letters carry `DATA_PAYLOAD` (192) bytes, so the 1000 data letters of the
 acceptance test need four times the ring data area and every ring fills up
 during that test.
@@ -136,9 +159,11 @@ corrupted:
 
 1. it stops reading, stores the bad epoch in `consumer.reset_req`, sends a
    `TYPE_CORRUPT` letter (payload `so_corrupt_report`) to the third kernel over
-   its own ring to that kernel, and wakes the sender with `VEC_LETTER`; while
-   the third partition is empty the report goes to the sender itself over the
-   reverse ring, which is still a different ring from the corrupted one;
+   its own ring to that kernel, and wakes the sender with `VEC_LETTER`; whenever
+   the third kernel is not `PART_RUNNING` in the partition table (empty or
+   stopped) or is silent for the receiver (section 3), the report goes to the
+   sender itself over the reverse ring, which is still a different ring from
+   the corrupted one;
 2. the sender, when `consumer.reset_req == header.epoch`, clears the data
    area, sets `head = 0`, `reset_ack = epoch`, and stores `epoch + 1` last;
 3. the receiver, on seeing `header.epoch != consumer.epoch`, sets `tail = 0`,
@@ -155,18 +180,33 @@ may skip sequence numbers, and the flag is cleared by it.
 ## 3. Heartbeat and silence
 
 Every kernel, once a second, increments `beat` in its own status page and
-sends a `TYPE_HEARTBEAT` letter (payload `so_heartbeat`) to each other kernel.
+sends a `TYPE_HEARTBEAT` letter (payload `so_heartbeat`) to each other running
+kernel. The `beat` word is advanced from the timer interrupt, so that a long
+module step does not silence the kernel, but only while the kernel's main
+loop is making progress: the loop records the timer tick at which it last
+performed its heartbeat step (the once-a-second step that sends the
+heartbeat letters; a letter that the ring retains because it is full counts
+as sent), and the interrupt advances `beat` only when that record is at most
+`WEDGE_TICKS` ticks old. Draining a mailbox or a queue does not count. The
+heartbeat step itself runs every `TICK_HZ` ticks, so `WEDGE_TICKS` is one and
+a half seconds, which leaves room for scheduling jitter. A main loop wedged
+with interrupts enabled therefore falls silent on both paths. After start every kernel sends `TYPE_BOOT` to every running
+peer.
 The heartbeat carries the sender's view: bit *k* of `hears` is set when the
 sender has seen kernel *k* alive within the last `SILENCE_BEATS` seconds.
 
 A kernel P is **silent** for observer O when O has missed `SILENCE_BEATS`
 beats of P on both paths: no heartbeat letter from P and no change of P's
 status page `beat` word for `SILENCE_BEATS` seconds, and the third kernel Q
-does not hear P either (bit P of Q's latest `hears` is clear). If Q is itself
-silent for O, O decides alone. While the third partition is `PART_EMPTY`
-there is no Q, and the confirmation step is skipped: O decides on its own
-two paths. This exception exists only for the empty partition; once a third
-kernel runs, its confirmation is required again.
+does not hear P either (bit P of Q's latest `hears` is clear). Q's view counts
+only while Q is `PART_RUNNING` and itself heard by O within `SILENCE_BEATS`
+seconds; a stale view of a silent or stopped Q is never used. If Q is not
+running or is silent for O, O decides alone on its own two paths.
+
+The successor that relieves a silent leader keeps its own heartbeat and rings
+serviced while it stops and restarts the leader: the graph kernel performs the
+handoff calls on its second CPU, while the first CPU keeps injecting clock
+ticks and sending letters.
 
 ## 4. Handoff code
 
@@ -215,8 +255,9 @@ and must be replaced by the kernel before it starts other work.
 
 ## 5. Joining kernel
 
-A kernel that takes the empty third partition (the Amae kernel) joins
-without any format change. It must:
+A kernel that takes the empty third partition (the Amae kernel, and until
+then the interim `graph-b` of section 13) joins without any format change. It
+must:
 
 1. Be an ELF64 image (x86-64) whose `PT_LOAD` segments lie in its partition
    at or above `TABLE_BASE + PART_IMAGE_OFFSET`, with the entry point in the
@@ -234,9 +275,9 @@ without any format change. It must:
    producer headers of its rings 2→0 and 2→1 (`RING_BASE + (2*3 + d) *
    RING_STRIDE`), and read rings 0→2 and 1→2 (`RING_BASE + (s*3 + 2) *
    RING_STRIDE`) with the checks and the reset protocol of section 2.
-5. Send heartbeats with its `hears` view once a second, confirm silence
-   for the successor (section 3), and send `TYPE_BOOT` to the other kernels
-   after start.
+5. Send heartbeats with its `hears` view once a second to every running
+   kernel, confirm silence for the successor (section 3), and send
+   `TYPE_BOOT` to every running kernel after start.
 6. Call privileged operations only through the embedded handoff blob,
    byte-identical to `shared/handoff/ACCEPTED` (invariant 2).
 
@@ -272,8 +313,10 @@ starts immediately after the last padded argument and contains run count,
 round budget (default 10000), memory limit in 64-KiB pages, absence period
 (5000000000 ns), seed, wall-clock base, and environment pair count. Each pair
 is a name string then a value string. The host supplies `AMAE_CLOCK`,
-`AMAE_FATE` and `AMAE_DETERMINISTIC`. Unknown interface versions are refused
-before starting the module. The memory limit bounds both initial memory and
+`AMAE_FATE` and `AMAE_DETERMINISTIC`. A host offers only interface versions
+it implements. A module that receives a start event with an interface version
+it does not know returns 4 (`AMAE_UNSUPPORTED_VERSION`) from that `amae_step`,
+and the host treats the instance as failed to start. The memory limit bounds both initial memory and
 subsequent growth; migration retains this original limit. Continue carries
 no budget: the start event supplies it. Presence state is 0 absent or 1 back,
 derived by the host from heartbeat observations. Letter payloads are at most
@@ -285,7 +328,19 @@ Required exports: `memory`, `amae_init()->i32`, `amae_alloc(i32)->i32`, and
 `amae_alloc`, checks the returned unsigned address and complete length against
 linear memory, copies the event, and calls `amae_step`. Return 0 means all
 souls wait; 1 requests another continue event; 2..255 are errors (3 is stack
-drift); 256 plus an exit code terminates the instance. The module checks its
+drift, 4 an unsupported interface version in the start event); 256 plus an
+exit code terminates the instance.
+
+A host delivers one event per `amae_step`, in this normative order. The start
+event comes first and alone. After it, among the pending events, the host
+delivers answers first, then letters, space, presence, due timers, and
+continue last. Within one kind the oldest goes first: answers and letters in
+arrival order, presence changes by instance ID, due timers by earliest
+deadline. Due timers come after the other kinds because a module that keeps
+re-arming a short timer would otherwise starve its own letters. A space event
+is owed from the moment `letter_send` returns 0; the host clears that debt
+before delivering the space event, so a send refused again inside the space
+step earns the next space event. The module checks its
 own stack pointer at call boundaries. Its only mutable global is that stack
 pointer, restored to its initial value between calls. Application state lives
 in linear memory, so a snapshot contains memory and its size, not Wasm globals
@@ -306,12 +361,18 @@ scalars below are i32, pointers are offsets in linear memory:
 | `console` | `(stream, ptr, len)->void`: stream 1 says, 2 complains, 3 logs |
 
 Lineage/slot operations are asynchronous. Accepted requests remain host debt
-until an answer event with the same request ID is delivered. At milestone 0.5
-their answer string is four bytes: the little-endian signed status -38
-(`AMAE_ENOSYS`, not available yet). This is a real queued answer, never an
-immediate synthetic answer inside the module. Outstanding request IDs must
-be unique. Negative import errors -22 (invalid argument), -12 (no memory)
-and -11 (queue capacity) do not accept a request. Armed timers, unanswered
+until an answer event with the same request ID is delivered. A host that has
+no lineage store (the ISO configurations of milestones 0 and 0.5, and the
+conformance host) answers with the four-byte little-endian status -38
+(`AMAE_ENOSYS`, not available). A host on the boot disk of section 9 carries
+out the request as section 10 describes and answers with its result. Either
+way the answer is a real queued answer, never an immediate synthetic answer
+inside the module. Outstanding request IDs must be unique. Import errors are
+exactly these: -22 (`AMAE_EINVAL`: invalid argument, including a pointer and
+length outside linear memory, a letter kind other than 1, an oversized letter
+or a console stream outside 1..3), -12 (`AMAE_ENOMEM`) and -11 (`AMAE_EAGAIN`:
+queue capacity). None of them accepts a request; no other negative code is
+returned by an import. Armed timers, unanswered
 requests and undelivered letters move with the memory snapshot. Each accepted
 debt is consumed exactly once by its corresponding step; a snapshot is taken
 only between steps and includes the resulting host debt.
@@ -325,9 +386,11 @@ table, including status, producer/consumer ring pages and context.
 
 ## 7. Module snapshots
 
-The context area contains two alternating 2-MiB snapshot slots per running
-kernel. Its two halves are separate partition-table regions, each with one
-writer. Peers read those regions read-only. A slot begins with `so_snapshot`,
+The context area contains two alternating 2-MiB snapshot slots for each of
+the three partitions. Each pair is a separate partition-table region with one
+writer, the kernel of that partition. Peers read those regions read-only. A
+transfer names its target by kernel ID; the migration exercise sends to the
+next `PART_RUNNING` partition after the source in kernel-ID order. A slot begins with `so_snapshot`,
 followed immediately by `so_module_debt`, then all linear-memory bytes. Unused
 slot bytes are not part of the snapshot. `module_id` identifies an exact binary
 in the boot-image registry (FNV-1a-64 of its bytes); an unknown binary is refused
@@ -338,8 +401,10 @@ moves, 2 successor exercise.
 `sequence` is the publication word. The writer clears it before reusing its
 older slot, copies the complete body, writes the header and checksum, and
 publishes a nonzero increasing sequence with release ordering. Readers acquire
-the sequence before and after copying and reject a changed sequence or bad
-checksum. The other slot remains valid if the writer halts during publication.
+the sequence, copy the header, debt and memory into private memory, compute
+the checksum over the private copy and acquire the sequence again; a changed
+sequence or a bad checksum discards the copy, and the reader retries up to
+three times before it reports the slot as unreadable. The other slot remains valid if the writer halts during publication.
 The checksum is FNV-1a-64 over the debt and memory bytes. It detects torn or
 damaged transport; acceptance additionally hashes complete memory on the host.
 
@@ -348,7 +413,8 @@ and 3 for a completed run. A transfer is published only between steps, after
 which its source executes no further steps. The recipient restores the memory
 size, memory and debt before its next step, without calling `amae_init` on the
 restored state. The successor may claim the last committed checkpoint only
-after stopping the source CPUs through the existing handoff protocol. The
+after `STOP_CPUS` has returned success for the source; if the stop fails, it
+reports the failure and claims nothing. The
 resumed source observes the newer recipient publication and does not duplicate
 the program. Loss after a halt is bounded by work since the last committed
 checkpoint; a transfer has no such loss.
@@ -360,7 +426,276 @@ debt only after its event step succeeds. The maximum accepted memory quota for
 this transport is the slot size minus its header and debt, rounded down to
 WebAssembly pages; a larger launch is refused before executing the module.
 
-## 8. Constants and layouts
+## 8. Boot from the UEFI disk (milestone 1)
+
+From milestone 1 the machine boots through UEFI (OVMF in QEMU) from two
+disks. The boot disk carries a GPT and an EFI system partition with two
+copies of our loader, `\EFI\SELFOS\LOADA.EFI` (current) and
+`\EFI\SELFOS\LOADB.EFI` (previous), plus `\EFI\BOOT\BOOTX64.EFI`, a copy of
+the current loader for the first boot. On every start the loader makes sure
+that the firmware variables `Boot5341` (copy A) and `Boot5342` (copy B) exist
+and that `BootOrder` begins with them in that order, so that the firmware
+starts copy B when copy A does not start. These variables are the only EFI
+variables any of our code writes. The loader is rebuilt with the lead
+kernel's generation; the ISO path of milestones 0 and 0.5 is unchanged.
+
+The loader decides nothing. It reads the lineage disk (section 9) through the
+firmware's block I/O protocol, finds the active lead cell and, per kernel, the
+active slot cell, and loads per kernel the image that the cells select: the
+active slot, or the other slot when the cell carries `probation` or
+`rollback`. It checks the SHA-256 of every image against its slot header and
+falls back to the other slot on a mismatch, reporting it on the firmware
+console. It also loads the protocol module (section 10) when the disk has
+one. It then builds a multiboot2 information structure (memory map converted
+from the UEFI map, the ACPI 2.0 RSDP, one module tag per image), exits boot
+services and enters time's multiboot2 entry in 32-bit protected mode, as a
+multiboot2 loader would. Module strings: `image <kernel> <generation>` with
+kernel `time`, `graph` or `graphb`; `protocol`; and one module whose string
+is `lead <leader> <standby>` and whose bytes are the 512-byte disk state the
+loader acted on (`so_boot_state`).
+
+On this path the bootstrap CPU is never part of a partition: an INIT to it
+would run the firmware's reset path, which UEFI firmware does not hand back to
+the warm-reset vector. Time's cold-boot code runs on the bootstrap CPU, builds
+the partition table from the remaining six CPUs (time, graph and the third
+partition get two each, in MADT order), starts its own first CPU with
+`BOOT_COLD` through the handoff code and parks the bootstrap CPU with
+interrupts off. The leader and successor named by the lead cell become
+`leader` and `successor` of the table; the leader owns the lineage disk.
+
+The stand runs this configuration as `qemu-system-x86_64 -machine q35 -m 2G
+-smp 7` (the ICH9 chipset, whose FADT names the reset register that the
+machine rollback of section 9 needs; QEMU's i440FX FADT names none) with OVMF (`OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`, and
+`-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0` so that every PCI BAR lies
+below 4 GiB), the boot disk on the chipset's AHCI controller and the lineage disk as
+`virtio-blk-pci,disable-legacy=on`. Seven CPUs give the parked bootstrap CPU
+plus two per partition. Guest RAM is a shared `memory-backend-file` when the
+build service of section 11 runs. The loader copies the ELF segments of time
+only after `ExitBootServices`, because the firmware keeps boot-services data
+in the range time is linked at; before exiting it checks that every target
+range is free memory in the UEFI map once boot services are gone.
+
+## 9. The lineage disk
+
+The lineage disk is a virtio-blk device (virtio 1.0, modern PCI transport
+only) with 512-byte sectors and no file system. Only its owner, the current
+leader, drives it; every other kernel reaches it through machine requests
+(section 10). A new owner resets the device before it sets up its own queue,
+so no request of a previous owner can complete into memory it no longer owns.
+The owner uses one virtqueue (queue 0) and polls the used ring; a write is
+followed by a `VIRTIO_BLK_T_FLUSH` before it counts as done. The device's
+`DEVICE` region (BAR memory, mapped uncached) is listed with every kernel as
+reader, because ownership moves with the lead; only the current owner maps it
+writable and touches it. A standby that takes over the machine opens the disk
+as its new owner, verifies the chain and appends a `LEAD` record.
+
+| Sectors | Content |
+|---|---|
+| `DISK_HEADER_LBA` | `so_disk_header` |
+| `DISK_LEAD_LBA`, `+1` | two lead cells (`so_lead_cell`) |
+| `DISK_CELL_LBA + 2k`, `+1` | two slot cells of kernel *k* (`so_slot_cell`) |
+| `DISK_SLOT_LBA + (2k + s) * DISK_SLOT_SECTORS` | slot *s* of kernel *k*: `so_slot_header` sector, then the image |
+| `DISK_PROTOCOL_LBA` | `so_slot_header` of the protocol module, then its bytes |
+| `DISK_LINEAGE_LBA + i * 4` | lineage record *i* (`so_lineage_record`, 2048 bytes) |
+
+**Two-cell writes.** A cell pair holds two copies. A cell is valid when its
+magic matches and `crc` (CRC32C of the cell with the field zeroed) is right;
+the active cell is the valid one with the larger `sequence`. A change writes
+the other cell with `sequence + 1` in a single sector write and flushes. A
+power cut at any moment leaves either the old or the new cell active. A slot
+change first writes the slot header and image into the inactive slot and
+flushes, and only then writes the cell that points to it. Lead cells name the
+leader and the successor of the last accepted state and are rewritten on
+every lead change. A slot cell names the active slot and carries two marks:
+`probation` (the active slot holds a generation that has not passed
+probation) and `rollback` (start the other slot). The loader honours both
+marks by starting the other slot; the owner clears them after boot (see
+below).
+
+**Lineage records.** Lineage is one append-only chain of 2048-byte records.
+Record *i* is valid when its magic and version match, `index == i`,
+`prev_hash` equals the `hash` of record *i - 1* (zeros for record 0) and
+`hash` is the SHA-256 of the first `LINEAGE_HASHED` bytes. The chain is the
+longest prefix of valid records; a torn or damaged record ends it, and the
+host oracle (`tools/lineage.py verify`) reports where. Writing a record is one
+four-sector write followed by a flush; it is committed when its hash
+verifies, so a power cut leaves the record either absent or whole.
+
+Per-kernel generations form chains inside this chain: every `GENESIS` and
+accepted `DECISION` record carries the subject kernel and generation, and the
+interim third kernel has its own generations (section 13). Every record also
+carries a summary that the owner computes from its predecessor and the record
+itself, so the current state is read from the head alone:
+
+- `sum_round`, `sum_open`: the number of the latest round and whether it is
+  still open (has no decision);
+- `sum_target`, `sum_author`, `sum_witness`: the roles of that round;
+- `sum_leader`, `sum_standby`: the lead roles;
+- `sum_generation[k]`: the generation kernel *k* is meant to run.
+
+The current round number and roles are therefore computed from the lineage
+alone (Amae review requirement 3). Record kinds and the owner's rules:
+
+| Kind | Written by | Rule checked by the owner before appending |
+|---|---|---|
+| `GENESIS` | the installer, records 0..2 | kernel *k* gets generation 1 |
+| `ROUND` | protocol | no open round; `round == sum_round + 1`; target, author and witness are three different kernels |
+| `BUILD` | kernel machinery on a protocol request | the round is open; `kernel` is its target; the writer is its author (`decision` 1) or witness (`decision` 2) |
+| `CHECK` | kernel machinery on a protocol request | the round is open; the writer is its witness; `decision` 1 pass, 2 reject |
+| `DECISION` | protocol | the round is open; `round`, target, author and witness match it; the writer is its author or witness; for `accept`, `generation == sum_generation[target] + 1`, and the round already holds an author `BUILD` and a witness `BUILD` with this record's source and image hashes and a passing witness `CHECK` of that image |
+| `PROBATION` | protocol, or the owner after boot | `decision` 1 (passed): `generation == sum_generation[kernel]`; 2 (rolled back): `generation` is a generation of `kernel` that a `GENESIS` or accepted `DECISION` record names |
+| `LEAD` | kernel machinery on a lead change (`author` is the new leader, `witness` the new standby) | leader and standby are different kernels |
+
+Accepting a new generation therefore takes two different unchanged kernels,
+while restoring an accepted one (`PROBATION` rolled back) takes one (Amae
+review requirement 5).
+
+**The round decision is a compare-and-swap.** A protocol record carries the
+`index` at which it must land and the `prev_hash` it expects there. The owner
+appends it only when `index` equals the chain length and `prev_hash` equals
+the head's hash; otherwise it answers `LINEAGE_ECONFLICT` and writes nothing.
+Requests are served one at a time by the single owner, so of two decisions for
+one round, prepared against the same head, exactly one lands (Amae review
+requirement 1). Machinery records (`BUILD`, `CHECK`, `LEAD`, the owner's
+`PROBATION`) are appended at the current head without an expected index.
+
+**After boot** the owner compares, per kernel, the generation that runs with
+`sum_generation`; when the loader started another slot because of a mark, the
+owner writes the slot cell without marks for the slot that runs and appends a
+`PROBATION` record (rolled back, reason `boot`). A `PROBATION` passed record
+clears the `probation` mark of that kernel's cell.
+
+**Machine rollback.** When stopping a partition through INIT is not enough
+(the protocol asks for it with `slot_stop(request, kernel | SLOT_RESET)`), the
+owner writes the `rollback` mark into the kernel's slot cell with a two-cell
+write, flushes, and writes the `DEV_RESET` value to the ACPI reset register.
+The chipset resets the whole machine; the loader then starts the other slot.
+
+## 10. Machine requests and the protocol module
+
+On a host with a lineage disk every kernel runs the protocol module: the
+WebAssembly module in the image store entry `IMAGE_PROTOCOL`, instantiated at
+kernel start with the arguments `protocol` and the kernel ID in decimal, a
+memory limit of `PROTOCOL_PAGES` pages and the default round budget. The
+protocol module is the only module that receives answers from the machinery
+below. Its letters are `LETTER_KIND_PROTOCOL` letters on the rings, addressed
+by kernel ID; a letter the ring cannot take stays in the host's outgoing queue
+until the ring has room, and `letter_send` returns 0 only when that queue
+itself is full.
+
+The four asynchronous imports are machine requests. `lineage_read`,
+`lineage_write` with a protocol record, `slot_stop` and `slot_start` are
+carried out by the disk owner. A kernel that is not the owner sends the
+request as a `TYPE_MACHINE_REQ` letter (`so_machine_header` followed by the
+request bytes) to the owner and turns the owner's `TYPE_MACHINE_ANS` letter
+(the same header followed by the answer bytes) into the answer event. The time
+kernel journals both letters like any other input, so replay reproduces every
+answer the module saw; when time itself is the owner, its machinery's answer
+is journalled as a `J_ANSWER` entry before the module sees it. Graph runs the
+machinery in its C side, called from Lisp through `wasm-work` operations
+16..22 (open, tick, take an outgoing letter, deliver a letter, sent,
+requeue, take the lead). `lineage_write` with a `BUILD` or `CHECK` record is
+carried out by the requesting kernel itself through its own build mailbox
+(section 11); the kernel then appends the completed record through the owner.
+
+| Import | Request | Answer bytes (little-endian) |
+|---|---|---|
+| `lineage_read(request, index)` | record `index`, or the head for `LINEAGE_HEAD` | `i32 status`, then the 2048-byte record when the status is 0 |
+| `lineage_write(request, ptr, 2048)` | append the record at `ptr` | `i32 status`, `u32 index`, 32-byte record hash |
+| `slot_stop(request, kernel)` | stop the partition of `kernel` with INIT through the handoff code; with `SLOT_RESET` set in the argument, the machine rollback of section 9 | `i32 status`, `u32 CPUs stopped` |
+| `slot_start(request, kernel, generation)` | start `generation` of `kernel` from its slot | `i32 status`, `u32 CPUs started` |
+
+A protocol record names its kind, round, subject kernel and generation,
+author, witness, decision, task class, reason and the opaque scars and trust
+bytes; the owner fills in `magic`, `version`, `writer` (the kernel that sent
+the request), the summary and `hash`. For a `BUILD` request the module gives
+the target's current source hash in `source_hash` and the name of the
+candidate change in `reason` (author), or the candidate's source hash with an
+empty `reason` (witness); the kernel fills in the source and image hashes, the
+image size and `tool_hash` (the builder's identity) from the build result. For
+a `CHECK` request the module gives the candidate's source and image hashes and
+the task class; the kernel fills in `decision`, `reason` and `tool_hash` (the
+checker's hash) from the checker's result.
+
+`slot_start(kernel, generation)` is accepted only when `generation` equals
+`sum_generation[kernel]` of the head, so the lineage, not the caller, decides
+which generation a partition may run. When neither slot of the kernel holds
+that generation, the owner installs it first: it fetches the image named by
+the accepted `DECISION` record through its build mailbox, checks its SHA-256,
+writes it into the inactive slot, flushes, and switches the slot cell to that
+slot with the `probation` mark. In every case the owner reads the image from
+the slot, checks its SHA-256 against the `GENESIS` or `DECISION` record of
+that generation, refuses a mismatch with `LINEAGE_EINTEGRITY` and starts
+nothing, and otherwise stops the partition if it runs and starts the image
+with `START_PARTITION`. Answer statuses: 0 done, `LINEAGE_ENOENT` (no such
+record), `LINEAGE_EIO`, `LINEAGE_ECONFLICT`, `LINEAGE_EPERM` (a rule of
+section 9 refuses the record or the start), `LINEAGE_EINTEGRITY`, -22 for a
+malformed request and -38 when the host has no lineage disk.
+
+## 11. The milestone-1 build path
+
+At milestone 1 the compilers do not run inside the kernels yet. Candidates are
+built on the stand by a host build service that the kernel reaches through its
+build mailbox. **This is the milestone-1 build path; the in-kernel compiler
+replaces it later, and the mailbox and the service disappear with it.**
+
+The mailbox of kernel *k* is a partition-table region (`REGION_BUILD`) of
+`BUILD_STRIDE` bytes at `BUILD_BASE + k * BUILD_STRIDE`, mapped by *k* alone.
+Its first page is `so_build_mailbox`; image bytes follow at
+`BUILD_IMAGE_OFFSET`. The guest RAM of the stand's QEMU is a shared memory
+backend file, through which the service sees the mailboxes, like a device
+seeing its registers and DMA area. A request: the kernel writes the
+operation and inputs, then stores `request + 1` with release ordering; the
+service performs the operation, writes the outputs and the image, and then
+stores `done = request` with release ordering. The kernel polls `done`.
+
+| Operation | Inputs | Outputs |
+|---|---|---|
+| `BUILD_OP_BUILD` | target kernel, generation, `base_hash` and `patch` (author), or `source_hash` (witness) | `source_hash`, `image_hash`, `image_size`, image bytes, `tool_hash` |
+| `BUILD_OP_CHECK` | target kernel, `source_hash`, `image_hash`, `task_class` | `status` (0 pass, 1 reject), `reason`, `tool_hash` |
+| `BUILD_OP_FETCH` | `image_hash` | `image_size`, image bytes |
+
+The service (`tools/build-service.py`) gives every kernel its own builder: a
+separate directory with its own copy of the pinned toolchain (gcc, binutils,
+SBCL, our Lisp compiler) and its own build process. The author's build and
+the witness's build therefore run in independent processes with independent
+toolchain copies; `tool_hash` is the SHA-256 of the builder's toolchain
+manifest, and the `BUILD` record names it. A candidate's source tree is the
+target's source tree with the named change applied; `source_hash` is the
+SHA-256 defined in `tools/tree-hash.py` over the sorted file paths, sizes and
+contents. Candidate changes are prewritten patches in `tests/rounds/patches/`
+at milestone 1. The service stores every tree and image by hash; a `CHECK`
+runs the invariant checker (`tools/checker/`, its own hash in `tool_hash`) on
+the candidate against the tree it was derived from, and on every entry of the
+regression corpus, which lives outside the candidate (`tests/corpus/` plus
+every candidate the checker rejected before). The checker always runs from the
+seed tree in the store, never from a candidate, and a checker that gives no
+verdict fails the request instead of rejecting the candidate. Builder
+toolchains are laid out as gcc expects of a relocated installation
+(`bin/`, `libexec/gcc/<triple>/<version>/`, `lib/gcc/<triple>/<version>/`),
+with SBCL and its core next to them.
+
+## 12. Status of the build mailbox and the reset register in other configurations
+
+The ISO configurations of milestones 0 and 0.5 describe the same regions and
+devices; no service answers a mailbox there and no lineage disk exists, so
+machine requests answer -38.
+
+## 13. The interim third kernel
+
+Until the Amae kernel joins (milestone 0b), the third partition (CPUs of
+`parts[2]`, COM3) runs a second, independent instance of the graph kernel,
+`graph-b`, kernel ID 2. It is built from the same sources with its own kernel
+ID and partition base (`build/graphb-g<N>.elf`, linked at `TABLE_BASE +
+PART_IMAGE_OFFSET`), has its own slot pair, its own `GENESIS` record and its
+own generation numbers, and is started by the leader through the handoff code
+exactly as a joining kernel (section 5). It can be the author, the witness or
+the target of a round. The milestone 0 and 0.5 configurations keep the third
+partition empty. The protocol, not the kernels, avoids pairing graph and
+graph-b as author and witness of one round when another pairing exists; the
+relaxed diversity applies only to this interim configuration.
+
+## 14. Constants and layouts
 
 ```selfos-spec
 const SPEC_VERSION = 1
@@ -374,6 +709,7 @@ const AMAE_EAGAIN = 11
 const AMAE_WAIT = 0
 const AMAE_MORE = 1
 const AMAE_STACK_DRIFT = 3
+const AMAE_UNSUPPORTED_VERSION = 4
 const AMAE_EXIT_BASE = 256
 const EVENT_START = 1
 const EVENT_LETTER = 2
@@ -417,7 +753,7 @@ const RING_DATA_OFFSET = 0x1000
 const RING_DATA_SIZE = 0x10000
 const RING_CONS_OFFSET = 0x11000
 const CONTEXT_BASE = 0x50100000
-const CONTEXT_SIZE = 0x800000
+const CONTEXT_SIZE = 0xC00000
 const SNAPSHOT_SLOT_SIZE = 0x200000
 const SNAPSHOT_MAGIC = 0x3150414e53414d41
 const SNAPSHOT_CHECKPOINT = 1
@@ -426,6 +762,59 @@ const SNAPSHOT_DONE = 3
 const MODULE_QUEUE = 16
 const IMAGES_BASE = 0x51000000
 const IMAGES_SIZE = 0x03000000
+const IMAGE_PROTOCOL = 0xFD
+const BUILD_BASE = 0x54000000
+const BUILD_STRIDE = 0x800000
+const BUILD_IMAGE_OFFSET = 0x1000
+const BUILD_MAGIC = 0x584F424C49554253
+const BUILD_OP_BUILD = 1
+const BUILD_OP_CHECK = 2
+const BUILD_OP_FETCH = 3
+const PROTOCOL_PAGES = 32
+const WEDGE_TICKS = 15
+
+const SECTOR_SIZE = 512
+const DISK_MAGIC = 0x4B53494453464C45
+const DISK_VERSION = 1
+const DISK_SECTORS = 65536
+const DISK_HEADER_LBA = 0
+const DISK_LEAD_LBA = 1
+const DISK_CELL_LBA = 8
+const DISK_SLOT_LBA = 2048
+const DISK_SLOT_SECTORS = 8192
+const DISK_PROTOCOL_LBA = 51200
+const DISK_PROTOCOL_SECTORS = 2048
+const DISK_LINEAGE_LBA = 53248
+const LINEAGE_MAX = 3072
+const CELL_MAGIC = 0x4C4C454353464C45
+const SLOT_MAGIC = 0x544F4C5353464C45
+const LINEAGE_MAGIC = 0x4547414E494C4553
+const LINEAGE_VERSION = 1
+const LINEAGE_RECORD_SIZE = 2048
+const LINEAGE_HASHED = 2016
+const LINEAGE_HEAD = 0xFFFFFFFF
+const LIN_GENESIS = 1
+const LIN_ROUND = 2
+const LIN_BUILD = 3
+const LIN_CHECK = 4
+const LIN_DECISION = 5
+const LIN_PROBATION = 6
+const LIN_LEAD = 7
+const DECIDE_ACCEPT = 1
+const DECIDE_REJECT = 2
+const DECIDE_ABORT = 3
+const ROLE_AUTHOR = 1
+const ROLE_WITNESS = 2
+const CHECK_PASS = 1
+const CHECK_REJECT = 2
+const PROBATION_PASSED = 1
+const PROBATION_ROLLED_BACK = 2
+const SLOT_RESET = 0x100
+const LINEAGE_ENOENT = 2
+const LINEAGE_EIO = 5
+const LINEAGE_ECONFLICT = 17
+const LINEAGE_EPERM = 1
+const LINEAGE_EINTEGRITY = 74
 
 const TRAMP_BASE = 0x8000
 const PARK_PAGE = 0xB000
@@ -462,6 +851,8 @@ const TYPE_HEARTBEAT = 3
 const TYPE_CORRUPT = 4
 const TYPE_BOOT = 5
 const TYPE_TAKEOVER = 6
+const TYPE_MACHINE_REQ = 7
+const TYPE_MACHINE_ANS = 8
 
 const CORRUPT_BAD_CRC = 1
 const CORRUPT_BAD_SEQ = 2
@@ -475,9 +866,13 @@ const REGION_CONTEXT = 5
 const REGION_IMAGES = 6
 const REGION_LOWPAGES = 7
 const REGION_LAPIC = 8
+const REGION_BUILD = 9
+const REGION_DEVICE = 10
 
 const DEV_UART16550 = 1
 const DEV_PMTIMER = 2
+const DEV_VIRTIO_BLK = 3
+const DEV_RESET = 4
 
 const PART_STOPPED = 0
 const PART_RUNNING = 1
@@ -514,6 +909,10 @@ struct so_module_request {
   u32 id
   u32 operation
   u32 argument
+  u32 argument2
+  u32 state
+  u32 length
+  u8[2056] bytes
 }
 
 struct so_module_debt {
@@ -658,9 +1057,9 @@ struct so_ptable {
   u64 lapic_base
   u64 mem_total
   so_partition[3] parts
-  so_region[24] regions
-  so_image[6] images
-  so_device[6] devices
+  so_region[32] regions
+  so_image[8] images
+  so_device[8] devices
 }
 
 struct so_status {
@@ -767,5 +1166,120 @@ struct so_handoff_req {
   u32 starter
   u32[8] apic_ids
   u64 ptable
+}
+
+struct so_machine_header {
+  u32 origin
+  u32 request
+  u32 operation
+  u32 argument
+  u32 argument2
+  u32 length
+}
+
+struct so_disk_header {
+  u64 magic
+  u32 version
+  u32 sectors
+  u32 slot_lba
+  u32 slot_sectors
+  u32 protocol_lba
+  u32 lineage_lba
+}
+
+struct so_lead_cell {
+  u64 magic
+  u64 sequence
+  u32 leader
+  u32 standby
+  u32 crc
+  u32 pad0
+}
+
+struct so_slot_cell {
+  u64 magic
+  u64 sequence
+  u32 kernel
+  u32 active
+  u32 probation
+  u32 rollback
+  u32[2] generation
+  u32 crc
+  u32 pad0
+}
+
+struct so_slot_header {
+  u64 magic
+  u32 kernel
+  u32 generation
+  u64 size
+  u8[32] hash
+  u32 crc
+  u32 pad0
+}
+
+struct so_boot_state {
+  u64 magic
+  u32 leader
+  u32 standby
+  u32[3] slot
+  u32[3] generation
+  u32[3] marks
+  u32 protocol_size
+}
+
+struct so_lineage_record {
+  u64 magic
+  u32 version
+  u32 index
+  u32 kind
+  u32 round
+  u32 kernel
+  u32 generation
+  u32 author
+  u32 witness
+  u32 decision
+  u32 writer
+  u32 task_class
+  u32 image_size
+  u32 reason_length
+  u32 trust_length
+  u32 sum_round
+  u32 sum_open
+  u32 sum_target
+  u32 sum_author
+  u32 sum_witness
+  u32 sum_leader
+  u32 sum_standby
+  u32[3] sum_generation
+  u32 pad0
+  u8[32] source_hash
+  u8[32] image_hash
+  u8[32] tool_hash
+  u8[32] prev_hash
+  u8[256] reason
+  u8[1024] trust
+  u8[500] pad1
+  u8[32] hash
+}
+
+struct so_build_mailbox {
+  u64 magic
+  u32 request
+  u32 done
+  u32 operation
+  u32 status
+  u32 kernel
+  u32 target
+  u32 generation
+  u32 task_class
+  u32 image_size
+  u32 reason_length
+  u8[32] base_hash
+  u8[32] source_hash
+  u8[32] image_hash
+  u8[32] tool_hash
+  u8[64] patch
+  u8[256] reason
 }
 ```

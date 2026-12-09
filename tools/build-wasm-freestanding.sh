@@ -13,7 +13,7 @@ for name in bind code compile core deterministic env exec function info module p
       -fno-asynchronous-unwind-tables -mno-red-zone -ffunction-sections -fdata-sections \
       -U__linux__ -U__unix__ -U__unix -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
       -include kernels/time/wasm-config.h \
-      -DNDEBUG -Ideps/wasm3/source -c "$source" \
+      -DNDEBUG -ffile-prefix-map="$(pwd)"=. -Ideps/wasm3/source -c "$source" \
       -o "build/time-wasm3/m3_$name.o"
 done
-ar rcs build/time-wasm3/libm3.a build/time-wasm3/*.o
+ar rcsD build/time-wasm3/libm3.a build/time-wasm3/*.o

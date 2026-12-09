@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='selfos-pack-') as tmp:
                                f'{json.dumps(case["export"])},{len(args)},{{{words}}},{limit},{mode}' + '}')
     output.append('static const struct wasm_case wasm_cases[] = {\n' + ',\n'.join(descriptors) + '\n};')
     output.append(f'#define WASM_CASE_COUNT {len(descriptors)}')
-    migration = suite.assemble((ROOT / 'tests/migration.wat').read_text(), PROFILE).read_bytes()
+    migration = suite.assemble((ROOT / 'shared/wasm/migration.wat').read_text(), PROFILE).read_bytes()
     output.append('static const unsigned char migration_bytes[] = {' + ','.join(str(b) for b in migration) + '};')
     destination = ROOT / 'build/wasm_cases.h'
     destination.parent.mkdir(exist_ok=True)

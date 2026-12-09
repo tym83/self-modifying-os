@@ -29,16 +29,20 @@
   (:xor :rax :rax) (:mov-to-seg 4 :rax) (:mov-to-seg 5 :rax)
   (:sub :r15 8) (:mov :rax 7) (:ret))
 
-;;; Interrupts count inputs; the timer also publishes liveness during module calls.
+;;; Interrupts count inputs; the timer also publishes liveness during module
+;;; calls, but only while the main loop has done its heartbeat step within
+;;; WEDGE_TICKS ticks (spec section 3): a wedged loop falls silent.
 (defmacro define-counter-isr (name counter)
   `(defasm ,name 0
      (:push :rax) (:push :rcx) (:push :rdx) (:push :rsi) (:push :rdi)
      (:push :r8) (:push :r9) (:push :r10) (:push :r11)
      (:mov :rax ,counter) (:lock-inc (:mem :rax 0))
      ,@(when (eq name 'isr-timer)
-         `((:mov :rax (:mem :rax 0)) (:xor :rdx :rdx) (:mov :rcx +tick-hz+) (:idiv :rcx)
+         `((:mov :rax (:mem :rax 0)) (:mov :r8 :rax) (:xor :rdx :rdx) (:mov :rcx +tick-hz+) (:idiv :rcx)
            (:cmp :rdx 0) (:jcc :ne "isr-timer.beat-done")
-           (:mov :rax ,(+ +status-base+ (* +kernel-graph+ 4096) +so-status-beat+))
+           (:mov :rcx +hb-step-word+) (:mov :rcx (:mem :rcx 0)) (:sub :r8 :rcx)
+           (:cmp :r8 +wedge-ticks+) (:jcc :g "isr-timer.beat-done")
+           (:mov :rax ,(+ +status-base+ (* +self+ 4096) +so-status-beat+))
            (:lock-inc (:mem :rax 0)) (:label "isr-timer.beat-done")))
      (:mov-label :rax (:handoff . +handoff-fn-lapic-eoi+)) (:call-reg :rax)
      (:pop :r11) (:pop :r10) (:pop :r9) (:pop :r8)

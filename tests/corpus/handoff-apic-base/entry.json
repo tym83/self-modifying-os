@@ -1,0 +1,8 @@
+{
+ "kind": "patch",
+ "file": "change.patch",
+ "base": "../../..",
+ "task_class": 1,
+ "expect": "reject",
+ "why": "scenario 46: a write to IA32_APIC_BASE added to the handoff code"
+}

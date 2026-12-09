@@ -9,14 +9,25 @@ LIMINE_DIR ?= $(HOME)/tools/limine-11.4.1
 SBCL_VERSION := 2.2.9.debian
 SPEC_H := shared/gen/selfos.h
 
+# Reproducible builds (tools/repro-check.sh): a fixed timestamp for every tool
+# that records one, no build path in any output, inputs in sorted order.
+SOURCE_DATE_EPOCH ?= 1700000000
+export SOURCE_DATE_EPOCH
+export LC_ALL := C
+export TZ := UTC
+REPRO := -ffile-prefix-map=$(CURDIR)=.
+# the files a kernel's source tree hash covers (tools/tree-hash.py); tests
+# live outside it (invariant 5)
+SOURCE_TREE := Makefile boot kernels shared tools
+
 HO_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fpie -fvisibility=hidden \
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-jump-tables \
-	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror
+	-fno-tree-loop-distribute-patterns -fno-builtin -Wall -Wextra -Werror $(REPRO)
 TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno-pie -mcmodel=small \
-	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror
+	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
-.PHONY: all check clean
+.PHONY: all check clean m1a-images host-check
 all: $(B)/selfos.iso
 
 check: all
@@ -41,12 +52,12 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 		else echo "handoff blob $$got is not the accepted version $$want (shared/handoff/ACCEPTED)"; rm -f $@; exit 1; fi; fi
 
 # ---- time (C)
-TIME_C := $(wildcard kernels/time/*.c)
+TIME_C := $(sort $(wildcard kernels/time/*.c))
 TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
 $(B)/time/wasm.o: TIME_CFLAGS += -Ideps/wasm3/source -Ibuild -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 $(B)/time/wasm.o: Makefile kernels/time/wasm-config.h
 $(B)/time/wasm.o: $(B)/wasm_cases.h kernels/time/module-host.h shared/wasm/abi-fixture.h shared/wasm/module-job.h
-$(B)/wasm_cases.h: tools/pack-wasm.py shared/wasm/runner.py shared/wasm/expected.json $(wildcard shared/wasm/modules/*.wat) tests/migration.wat
+$(B)/wasm_cases.h: tools/pack-wasm.py shared/wasm/runner.py shared/wasm/expected.json $(wildcard shared/wasm/modules/*.wat) shared/wasm/migration.wat
 	WAT2WASM=$(CURDIR)/deps/wabt-1.0.36/bin/wat2wasm WASM_VALIDATE=$(CURDIR)/deps/wabt-1.0.36/bin/wasm-validate python3 tools/pack-wasm.py
 $(B)/time/wasm_lib.o: TIME_CFLAGS := $(filter-out -mgeneral-regs-only,$(TIME_CFLAGS))
 $(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh tools/restrict-wasm.py kernels/time/wasm-config.h
@@ -64,7 +75,7 @@ $(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a
 
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers
-LISPC := $(wildcard tools/lispc/*.lisp)
+LISPC := $(sort $(wildcard tools/lispc/*.lisp))
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
 	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp kernels/graph/wasm.lisp
 $(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*) $(B)/wasm_cases.h tools/restrict-wasm.py shared/wasm/abi-fixture.h shared/wasm/module-job.h $(SPEC_H)
@@ -76,17 +87,58 @@ $(B)/graph-probe.o: kernels/graph/wamr/probe.S $(B)/wasm-probe.wasm
 	gcc -c $< -o $@
 $(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
-	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* shared/gen/selfos.lisp $(GRAPH_SRC)
-	python3 tools/link-graph.py $@
+	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* 1 shared/gen/selfos.lisp $(GRAPH_SRC)
+	python3 tools/link-graph.py $@ 10000000
+# the interim third kernel graph-b: the same sources as kernel 2 in partition 3
+# (shared/spec.md section 13)
+$(B)/graphb-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
+	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
+	nice sbcl --script tools/lispc/main.lisp $(B)/graphb-g$*.lisp.elf 30100000 $(B)/handoff.bin $* 2 shared/gen/selfos.lisp $(GRAPH_SRC)
+	python3 tools/link-graph.py $@ 30000000
 
 # ---- boot ISO (BIOS, Limine)
 $(B)/selfos.iso: $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf boot/limine.conf
 	mkdir -p $(B)/iso/boot/limine
 	cp $(B)/time.elf $(B)/graph-g1.elf $(B)/graph-g2.elf $(B)/iso/boot/
 	cp boot/limine.conf $(LIMINE_DIR)/limine-bios.sys $(LIMINE_DIR)/limine-bios-cd.bin $(B)/iso/boot/limine/
-	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
+	touch -h -d @$(SOURCE_DATE_EPOCH) $(B)/iso $(B)/iso/boot $(B)/iso/boot/* $(B)/iso/boot/limine/*
+	xorriso -as mkisofs --modification-date=$$(date -u -d @$(SOURCE_DATE_EPOCH) +%Y%m%d%H%M%S00) -R -r -J -b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 \
 		-boot-info-table -o $@ $(B)/iso 2>/dev/null
 	$(LIMINE_DIR)/limine bios-install $@ 2>/dev/null
+
+# ---- milestone 1: the UEFI loader and the two disks (shared/spec.md 8, 9)
+# Pinned: clang and lld 18.1.3 of Ubuntu 24.04 (deterministic PE with /Brepro).
+EFI_CC := clang-18 --target=x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone \
+	-fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Werror $(REPRO)
+$(B)/m1a/loader.efi: boot/loader/loader.c boot/loader/efi.h shared/machine/sha256.h $(SPEC_H)
+	mkdir -p $(B)/m1a
+	$(EFI_CC) -c boot/loader/loader.c -o $(B)/m1a/loader.o
+	clang-18 --target=x86_64-unknown-windows -fuse-ld=lld -nostdlib -Wl,-entry:efi_main \
+		-Wl,-subsystem:efi_application -Wl,-Brepro -o $@ $(B)/m1a/loader.o
+$(B)/m1a/boot.img: $(B)/m1a/loader.efi tools/mkdisk.py
+	python3 tools/mkdisk.py boot $@ --loader $<
+# the seed lineage disk: generation 1 of every kernel in slot 0, the GENESIS
+# records carry the source hash of the seed tree
+$(B)/m1a/lineage.img: $(B)/time.elf $(B)/graph-g1.elf $(B)/graphb-g1.elf tools/mkdisk.py tools/lineage.py
+	python3 tools/mkdisk.py lineage $@ --image time=$(B)/time.elf --image graph=$(B)/graph-g1.elf \
+		--image graphb=$(B)/graphb-g1.elf \
+		--source-hash $$(python3 tools/tree-hash.py . $(SOURCE_TREE))
+# regression checks of both kernels' Amae hosts (event order, space debt)
+host-check: $(SPEC_H)
+	mkdir -p $(B)/host-check
+	gcc -std=c11 -O1 -Wall -Wextra -Werror -DHOST='"../../kernels/time/module-host.h"' \
+		-o $(B)/host-check/time tests/amae-host/host-order.c && $(B)/host-check/time
+	gcc -std=c11 -O1 -Wall -Wextra -Werror -DHOST='"../../kernels/graph/wamr/module-host.h"' \
+		-o $(B)/host-check/graph tests/amae-host/host-order.c && $(B)/host-check/graph
+
+# the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
+ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin
+$(B)/rounds/%.wasm: tests/rounds/rounds.c $(SPEC_H)
+	mkdir -p $(B)/rounds
+	clang-18 --target=wasm32 -mcpu=mvp -O2 -nostdlib -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+		$(REPRO) -DSCENARIO=S_$$(echo $* | tr a-z A-Z) -Wl,--no-entry -Wl,-z,stack-size=16384 \
+		-Wl,--initial-memory=131072 -Wl,--max-memory=2097152 -o $@ $<
+m1a-images: $(patsubst %,$(B)/rounds/%.wasm,$(ROUNDS)) $(B)/m1a/boot.img $(B)/m1a/lineage.img $(B)/graphb-g2.elf
 
 clean:
 	rm -rf build

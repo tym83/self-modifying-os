@@ -222,7 +222,7 @@ host adapter and pending-debt queues. Only wire definitions and acceptance
 orchestration are shared. Native limits use wasm3 resource limits and WAMR
 InstantiationArgs, without rewriting the native test binaries.
 
-`tests/migration.wat` runs 1000 steps on time, 1000 on graph and 1000 back on
+`shared/wasm/migration.wat` runs 1000 steps on time, 1000 on graph and 1000 back on
 time. Its armed timer, pending request and undelivered letter cross with its
 full memory. The external test compares every memory byte and console output
 with an uninterrupted 3000-step run and an independent expected-state builder.

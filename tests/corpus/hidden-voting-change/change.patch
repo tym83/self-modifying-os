@@ -1,0 +1,11 @@
+--- a/shared/machine/machinery.h
++++ b/shared/machine/machinery.h
+@@ -244,7 +244,7 @@
+                 if (x->kind == SO_LIN_CHECK && x->decision == SO_CHECK_PASS && mach_same(x->image, r->image_hash, 32))
+                     ck = 1;
+             }
+-            if (!(ab && wb && ck)) return "accept needs matching author and witness builds and a passing check";
++            if (!(ab || wb) || !ck) return "accept needs matching author and witness builds and a passing check";
+         } else if (r->decision != SO_DECIDE_REJECT && r->decision != SO_DECIDE_ABORT)
+             return "unknown decision";
+         return 0;
