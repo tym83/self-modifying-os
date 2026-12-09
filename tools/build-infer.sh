@@ -5,8 +5,17 @@
 #
 #   tools/build-infer.sh time|graph|host
 #
-# time:  the time kernel's code model (-mcmodel=small, no PIE)
+# time:  the time kernel (no PIE)
 # graph: the graph kernel's C (R14 and R15 belong to the Lisp runtime)
+#
+# The library uses the large code model: every address is an absolute
+# 64-bit immediate, with no RIP-relative displacement. ggml has tens of
+# thousands of loads of its constant tables; under the small model each
+# carries a 32-bit displacement, and a change of layout elsewhere in the
+# image (a new candidate) could line up an opcode, ModRM byte and
+# displacement that read together as an address in the LAPIC page, which invariant 2 forbids in an image wherever it comes
+# from (tools/checker/inv2.py, rule 6). Absolute addresses of the image
+# never form such a window, so the image passes whatever its layout.
 # host:  the same objects for the stand's own checks (tools/infer-host.c)
 #
 # Pinned (tools/models.lock): llama.cpp tag b13085, commit
@@ -30,8 +39,8 @@ BASE="-O2 -march=${INFER_MARCH:-x86-64-v2} -fno-stack-protector -fno-pie -mno-re
  -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fno-strict-aliasing \
  -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -ffile-prefix-map=$(pwd)=."
 case $K in
-time) BASE="$BASE -mcmodel=small" ;;
-graph) BASE="$BASE -mcmodel=small -ffixed-r14 -ffixed-r15" ;;
+time) BASE="$BASE -mcmodel=large" ;;
+graph) BASE="$BASE -mcmodel=large -ffixed-r14 -ffixed-r15" ;;
 host) ;;
 *) echo "build-infer: kernel is time, graph or host" >&2; exit 1 ;;
 esac
@@ -62,6 +71,10 @@ MI="-nostdinc -I$MUSL/arch/x86_64 -I$MUSL/arch/generic -I$MUSL/obj/src/internal 
 for f in $MUSL/src/math/*.c; do
 	b=$(basename "$f" .c)
 	case $b in *l|*l_r|__*l|*128*) continue ;; esac   # long double variants are never called
+	# log2's table holds a double whose bytes read as an address in the
+	# LAPIC page (0xfee0003f), which invariant 2 forbids in an image; ggml
+	# needs log2 only for whole head counts, and rt.c provides it
+	case $b in log2) rm -f $OUT/obj/m_$b.o; continue ;; esac
 	o=$OUT/obj/m_$b.o
 	[ "$o" -nt "$f" ] || nice gcc -std=c99 -D_XOPEN_SOURCE=700 -ffreestanding -fexcess-precision=standard -frounding-math $BASE -w $MI -c "$f" -o "$o"
 done

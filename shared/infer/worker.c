@@ -112,6 +112,7 @@ static int chat(struct model_job *j)
     int n = infer_chat(&model, j->system, j->user, prompt, sizeof prompt);
     if (n < 0) return n;
     uint64_t in = model.tokens_in, out = model.tokens_out;
+    model.stop_block = j->stop_block;
     int rc = infer_generate(&model, prompt, (int)j->max_tokens, j->out, (int)j->cap);
     j->tokens_in = model.tokens_in - in;
     j->tokens_out = model.tokens_out - out;

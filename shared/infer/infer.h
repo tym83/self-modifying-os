@@ -88,6 +88,7 @@ struct infer {
     int32_t *hist;     /* the tokens whose keys and values the cache holds */
     int32_t next;      /* the greedy choice after the last evaluation */
     uint64_t evals, tokens_in, tokens_out;
+    int stop_block;    /* infer_generate stops after the first closed ``` block */
 };
 
 void *arena(struct infer *m, uint64_t n);

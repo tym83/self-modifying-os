@@ -13,7 +13,8 @@
  *                  it, compare with the pin compiled in from
  *                  tools/models.lock, and load it; result 0 or a reason
  *   MODEL_OP_CHAT  system and user text through the family's chat template,
- *                  greedy generation of at most max_tokens into out
+ *                  greedy generation of at most max_tokens into out (with
+ *                  stop_block, only until the first fenced block closes)
  * The CPU is stopped with INIT by the kernel when the slot is given back.
  *
  * The model CPU calls nothing in the kernel: its memory comes from a heap
@@ -37,7 +38,8 @@ struct model_job {
     uint32_t kernel;         /* whose pin the weights must match */
     uint64_t region_base, region_size;
     uint16_t disk_bdf;       /* the kernel's model disk */
-    uint16_t pad[3];
+    uint16_t stop_block;     /* CHAT: stop when the answer's first fenced code block is closed */
+    uint16_t pad[2];
     uint64_t disk_queue;     /* VBLK_QUEUE_BYTES of identity-mapped memory, page aligned */
     const char *system, *user;
     char *out;

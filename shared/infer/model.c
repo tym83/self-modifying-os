@@ -311,6 +311,15 @@ int infer_generate(struct infer *m, const char *prompt, int max_tokens, char *ou
         len += tok_decode(m, t, out + len, cap - 1 - len);
         m->tokens_out++;
         if (len >= cap - 1 || infer_yield()) break;
+        if (m->stop_block) {
+            /* the kernels read only the first fenced block of an answer:
+               stop once it is closed */
+            out[len] = 0;
+            int fences = 0;
+            for (int k = 0; k + 2 < len; k++)
+                if (out[k] == '`' && out[k + 1] == '`' && out[k + 2] == '`') { fences++; k += 2; }
+            if (fences >= 2) break;
+        }
         m->hist[m->n_past] = t;
         if ((rc = eval(m, &t, 1))) { m->n_past = 0; goto done; }
     }

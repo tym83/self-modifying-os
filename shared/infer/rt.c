@@ -256,6 +256,17 @@ int pthread_cond_wait(void *c, void *m)
 }
 
 /* ---- sorting (ggml sorts a few small arrays) */
+/* log2 without musl's table (tools/build-infer.sh): exact for powers of
+   two, which is what ggml asks (the ALiBi head count of soft_max) */
+double frexp(double, int *);
+double log(double);
+double log2(double x)
+{
+    int e;
+    double m = frexp(x, &e); /* x = m * 2^e, m in [0.5, 1) */
+    return (double)(e - 1) + log(2.0 * m) * 1.4426950408889634;
+}
+
 __attribute__((weak)) void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *))
 {
     uint8_t *a = base, tmp[256];
