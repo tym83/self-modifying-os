@@ -1,0 +1,1 @@
+Genera on the Lisp machines: one address space shared by the whole system, with a garbage collector instead of processes protecting memory from each other. Every object was typed and inspectable, and the user could change any function of the running system and see the effect at once, without a reboot.

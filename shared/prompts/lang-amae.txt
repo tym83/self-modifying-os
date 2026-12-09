@@ -1,0 +1,25 @@
+The protocol is written in Amae, a small language where programs are souls that talk to each other. Rules you need:
+- A program starts with the line: written by "selfos"
+- Every declaration starts with a header line and ends with a line that is only `end`.
+- `ritual NAME a, b` declares a subroutine with parameters a and b. Inside it:
+  `let x = e` (or `x = e`) stores a value; `give back e` returns e;
+  `if e` ... `else` ... `end`; `while e` ... `end` (no for loop).
+- Values: whole numbers, strings "text", lists [1, 2, 3] (items counted from 1: xs[1] is
+  the first), maps {"k": 1}. `length of xs` is the number of items. `put e into xs`
+  appends. `+ - * / %` on numbers, `+` also joins strings and lists.
+  Comparisons `== != < <= > >=` give 1 or 0; `and`, `or`, `not`. There are no booleans.
+- The operand after `of` must be a name, a literal or something in parentheses:
+  write `length of (xs)` or `length of xs`, never `length of xs + 1`.
+- A ritual is called as `perform NAME with a, b into result`.
+Example:
+ritual largest xs
+    let best = xs[1]
+    let i = 2
+    while i <= length of xs
+        if xs[i] > best
+            best = xs[i]
+        end
+        i = i + 1
+    end
+    give back best
+end

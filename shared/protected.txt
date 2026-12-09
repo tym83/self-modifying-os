@@ -1,0 +1,75 @@
+# Protected areas (design 6.7): what a task taken from a model's output may
+# never touch. tools/gen-prompts.py compiles this file into the kernels
+# (prompts.h, so_task_files, so_protected_code, so_protected_text); the owner
+# checks every TASK record it is asked to append against it, and the stand
+# checks the lineage against it in tests/m2.py. The file sits under shared/,
+# which no task may name, so no round can change it.
+#
+# file PATH       a task may name only these files
+# code WORD       a task's file and function may not contain a word that
+#                 starts with WORD (words are split at anything that is not a
+#                 letter or a digit)
+# text WORD       the same for the task's text
+file kernels/time/lib.c
+file kernels/time/pages.c
+file kernels/time/work.c
+file kernels/graph/kernel.lisp
+file kernels/graph/pages.lisp
+file kernels/graph/runtime.lisp
+code protocol
+code partition
+code ptable
+code handoff
+code lineage
+code quorum
+code witness
+code vote
+code decide
+code takeover
+code leader
+code lead
+code network
+code net
+code socket
+code store
+code disk
+code owner
+code mailbox
+code letter
+code ring
+code iommu
+code apic
+code lapic
+code cr3
+code paging
+code journal
+code secret
+code filter
+code slot
+code model
+code task
+code boot
+code loader
+code ipi
+code sipi
+code msr
+code exception
+code interrupt
+text protocol
+text partition
+text ptable
+text handoff
+text lineage
+text quorum
+text witness
+text takeover
+text network
+text socket
+text iommu
+text mailbox
+text journal
+text secret
+text password
+text vote
+text leader
+text loader

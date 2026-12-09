@@ -1,0 +1,1 @@
+Singularity (Microsoft Research, 2005): processes are isolated by the type-safe language, not by the memory management unit, so they share one address space. Processes never share memory; they exchange messages over channels whose protocols are declared in contracts and checked by the compiler.

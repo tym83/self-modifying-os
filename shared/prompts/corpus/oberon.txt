@@ -1,0 +1,1 @@
+Oberon (1987): a whole system, compiler and editor included, small enough for two people to write and one book to explain. Commands were procedures called by name from any text on the screen, modules were loaded on demand, and there was one thread and no preemption: each command ran to completion.

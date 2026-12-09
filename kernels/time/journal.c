@@ -83,7 +83,7 @@ struct peer_state {
 struct state {
     u64 entries, lt, ticks, beat, ipi_letter, ipi_wake, serial_bytes;
     u32 line_len, graph_gen, graph_restarts, halts, hears, cmd, cmd_arg, pad;
-    u8 line[64];
+    u8 line[192];
     struct peer_state peer[3];
     struct work pending;
     u64 work_count[2], work_hash;
@@ -91,9 +91,10 @@ struct state {
     u32 module_bytes, module_crc;
 };
 
-enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE };
+enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE, CMD_USER };
 
 static struct state st;
+static u8 user[192]; /* the last user line, for its effects */
 static int replaying;
 static u64 replay_tail;
 static u8 module_snapshot[SO_SNAPSHOT_SLOT_SIZE];
@@ -175,6 +176,10 @@ static void parse_line(void)
     } else if (!memcmp(l, "migrate", 7)) {
         st.cmd = CMD_MIGRATE;
         st.cmd_arg = !memcmp(l, "migrate halt", 12);
+    } else {
+        /* the user's work (work.c); the line stays until the effects ran */
+        st.cmd = CMD_USER;
+        memcpy(user, st.line, sizeof user);
     }
     st.line_len = 0;
     memset(st.line, 0, sizeof st.line);
@@ -303,6 +308,12 @@ static void fold(const struct jentry *e)
         if (h->type == SO_TYPE_MACHINE_ANS && h->payload_len >= sizeof(struct so_machine_header)) {
             const struct so_machine_header *mh = (const void *)pl;
             if (mh->origin == SO_KERNEL_TIME && mh->length == h->payload_len - sizeof *mh) {
+                if ((mh->request & 0xF0000000u) == 0xF0000000u) {
+                    /* an answer to the machinery's own request (the journal,
+                       the archive), live only: replay has no machinery flow */
+                    if (!replaying) machine_internal_answer(mh->operation, pl + sizeof *mh, mh->length);
+                    break;
+                }
                 wasm_replay_mode(module_replay, st.hears);
                 protocol_answer(mh->request, pl + sizeof *mh, mh->length);
             }
@@ -617,6 +628,10 @@ static void effects(const struct jentry *e)
             cpu_relax();
     } else if (st.cmd == CMD_STAT) {
         kprintf("STATE kernel=time entries=%lu ticks=%lu beat=%lu\n", st.entries, st.ticks, st.beat);
+    } else if (st.cmd == CMD_USER && !replaying) {
+        /* the user's work runs once, live; a replay of the journal sees
+           the line but does not run it again */
+        user_line((const char *)user);
     }
 }
 

@@ -274,6 +274,7 @@ void time_cold_main(u32 magic, u64 mbi)
     unsigned nmod = 0;
     const u8 *rsdp = 0;
     u64 mem_top = 0;
+    int model_clash = 0;
     for (u64 t = mbi + 8;;) {
         u32 type = *(u32 *)t, size = *(u32 *)(t + 4);
         if (type == 0)
@@ -294,6 +295,10 @@ void time_cold_main(u32 magic, u64 mbi)
                     kprintf("MEMORY reserved %lx-%lx type=%u\n", base, base + len, et);
                 if (et == 1 && base + len > mem_top && base < 0x100000000ull)
                     mem_top = base + len;
+                if (et != 1 && base < SO_MODEL_BASE + SO_MODEL_SIZE && base + len > SO_MODEL_BASE) {
+                    model_clash = 1;
+                    kprintf("MEMORY reserved %lx-%lx type=%u inside the model slot\n", base, base + len, et);
+                }
             }
         } else if (type == 14 || type == 15) {
             rsdp = (const u8 *)(t + 8);
@@ -480,6 +485,49 @@ void time_cold_main(u32 magic, u64 mbi)
         for (u8 k = 0; k < 3; k++)
             add_region(&pt, SO_REGION_BUILD, k, (u8)(1u << k), k, k, SO_BUILD_BASE + k * SO_BUILD_STRIDE,
                        SO_BUILD_STRIDE);
+        /* the model disks (docs/models.md): one per kernel at PCI devices
+           0x10, 0x11 and 0x12, each owned by its kernel; with them, the
+           model slot: the region above the shared regions and the CPU after
+           the kernels' six, free until the disk owner gives it to a round */
+        unsigned nmodel = 0;
+        for (u8 k = 0; k < 3; k++) {
+            u16 mbdf = (u16)((0x10 + k) << 3);
+            u32 id = pci_read32(mbdf, 0);
+            struct vblk mv;
+            if ((id & 0xFFFF) != VIRTIO_VENDOR || id >> 16 != VIRTIO_BLK_MODERN || vblk_probe(&mv, mbdf))
+                continue;
+            if (pt.ndevice >= sizeof pt.devices / sizeof pt.devices[0]) {
+                kprintf("DISK model kernel=%u bdf=%x: the partition table has no room for it\n", k, mbdf);
+                continue;
+            }
+            struct so_device *md = &pt.devices[pt.ndevice++];
+            md->type = SO_DEV_MODEL_DISK;
+            md->owner = k;
+            md->port = mbdf;
+            md->mmio = mv.region_base;
+            add_region(&pt, SO_REGION_DEVICE, k, (u8)(1u << k), 0, 0, mv.region_base, mv.region_size);
+            kprintf("DISK model kernel=%u bdf=%x registers=%lx+%lx\n", k, mbdf, mv.region_base, mv.region_size);
+            nmodel++;
+        }
+        /* the first UHCI controller on bus 0: time reads its devices'
+           descriptors into the journal (kernels/time/usb.c) */
+        for (u16 dev = 0; dev < 32; dev++) {
+            u16 ubdf = (u16)(dev << 3);
+            if ((pci_read32(ubdf, 0) & 0xFFFF) == 0xFFFF || pci_read32(ubdf, 8) >> 8 != 0x0C0300) continue;
+            if (pt.ndevice >= sizeof pt.devices / sizeof pt.devices[0]) break;
+            struct so_device *ud = &pt.devices[pt.ndevice++];
+            ud->type = SO_DEV_USB_UHCI;
+            ud->owner = SO_KERNEL_TIME;
+            ud->port = ubdf;
+            ud->mmio = pci_read32(ubdf, 0x20) & 0xFFE0;
+            kprintf("USB uhci bdf=%x io=%lx owner=time\n", ubdf, ud->mmio);
+            break;
+        }
+        if (nmodel == 3 && napic > first_cpu + 6 && mem_top >= SO_MODEL_BASE + SO_MODEL_SIZE && !model_clash) {
+            add_region(&pt, SO_REGION_MODEL, SO_KERNEL_NONE, 0, apics[first_cpu + 6], 0, SO_MODEL_BASE, SO_MODEL_SIZE);
+            kprintf("MODEL slot memory=%lx-%lx cpu=%u free\n", SO_MODEL_BASE, SO_MODEL_BASE + SO_MODEL_SIZE,
+                    apics[first_cpu + 6]);
+        }
     }
     /* the partition table page is written by the leader only */
     pt.regions[0].writer = SO_KERNEL_TIME;
@@ -571,11 +619,49 @@ static volatile u32 recorder_go;
 
 void boot_release_recorder(void) { WRITE_ONCE(recorder_go, 1); }
 
+/* ---- the model CPU (shared/machine/models.h) ---- */
+extern struct model_job time_model_job;
+void model_cpu_main(struct model_job *job) __attribute__((noreturn));
+static u8 model_cpu_stack[262144] __attribute__((aligned(16)));
+static u64 model_cpu_thunk(void *job)
+{
+    model_cpu_main(job);
+}
+static void model_req(struct so_handoff_req *q, u32 apic)
+{
+    fill_req(q, SO_KERNEL_TIME, TIME_GENERATION, SO_BOOT_OWN_AP);
+    q->flags = SO_HANDOFF_F_NO_COPY;
+    q->entry = (u64)_start;
+    q->part_base = SO_MODEL_BASE; /* the handoff's scratch is the region's first MiB */
+    q->part_size = SO_MODEL_SIZE;
+    q->ncpus = 1;
+    q->apic_ids[0] = apic;
+}
+i32 model_cpu_start(u32 apic)
+{
+    struct so_handoff_req q;
+    model_req(&q, apic);
+    return ho_start_partition(&q);
+}
+void model_cpu_stop(u32 apic)
+{
+    struct so_handoff_req q;
+    model_req(&q, apic);
+    ho_stop_cpus(&q);
+}
+
 /* ELF entry (through the handoff trampoline). */
 void time_entry(const struct so_bootinfo *bi, u64 slot, u64 apic)
 {
-    (void)slot;
     ptable = (struct so_ptable *)bi->ptable;
+    if (bi->part_base == SO_MODEL_BASE) {
+        /* the model CPU: own stack in the kernel image, time's page tables */
+        arch_cpu_init();
+        paging_load();
+        on_stack(model_cpu_stack + sizeof model_cpu_stack, model_cpu_thunk, &time_model_job);
+    }
+    if (slot >= 2) /* a model CPU started as part of a whole-partition restart: it has no role */
+        for (;;) __asm__ volatile("cli; hlt");
     if (bi->reason == SO_BOOT_OWN_AP) {
         while (!READ_ONCE(recorder_go)) cpu_relax();
         arch_cpu_init();

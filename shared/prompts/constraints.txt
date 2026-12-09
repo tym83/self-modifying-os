@@ -1,0 +1,5 @@
+no-habit	Do not use the habitual Unix or Linux solution for this; find another way that still does what the task asks.
+plan9	Write it as Plan 9 would: one simple uniform mechanism instead of special cases.
+barrelfish	Write it as Barrelfish would: no shared state you can avoid, explicit messages or explicit copies instead.
+market	Write it through an analogy with a market: parts bid for what they need and the cheapest offer wins.
+immune	Write it through an analogy with the immune system or gene regulation: local signals, thresholds and feedback instead of a central decision.

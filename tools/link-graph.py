@@ -37,8 +37,11 @@ SECTIONS {{
  /DISCARD/ : {{ *(.eh_frame) *(.note .note.*) *(.comment) }}
 }}
 ''')
+# the models (docs/models.md): ggml and the runner, and gcc's helpers they need
+libgcc = subprocess.run(['gcc', '-print-libgcc-file-name'], check=True, capture_output=True, text=True).stdout.strip()
 subprocess.run(['ld', '-nostdlib', '-static', '-z', 'max-page-size=0x1000', '--no-dynamic-linker',
                 '--gc-sections', '-u', 'graph_entry', '-T', str(script), '-o', str(out), str(obj),
-                'build/graph-handoff.o', 'build/graph-probe.o', 'build/graph-wamr/libwamr.a'], check=True)
+                'build/graph-handoff.o', 'build/graph-probe.o', '--start-group', 'build/graph-wamr/libwamr.a',
+                'build/infer-graph/libinfer.a', libgcc, '--end-group'], check=True)
 # Existing external m0 oracles locate Lisp symbols through this map.
 out.with_suffix(out.suffix + '.map').write_bytes(pathlib.Path(str(source) + '.map').read_bytes())

@@ -707,6 +707,91 @@ partition empty. The protocol, not the kernels, avoids pairing graph and
 graph-b as author and witness of one round when another pairing exists; the
 relaxed diversity applies only to this interim configuration.
 
+## 13a. Models, the journal of the user's work and condensed tasks (milestone 2)
+
+**Model disks.** Each kernel's model is on its own virtio-blk disk at PCI
+device `0x10 + k` (function 0) for kernel *k*. Sector 0 is a header
+(`"SOMODEL1"`, the GGUF size, its SHA-256 and the model id); the GGUF file
+starts at byte `MODEL_DISK_DATA`. The cold-boot leader lists each disk as a
+`DEV_MODEL_DISK` device owned by its kernel, with a `DEVICE` region for its
+registers. The header only guides the reader: a kernel hashes the bytes it
+read and compares the hash with the pin compiled in from `tools/models.lock`,
+and loads nothing else.
+
+**The model slot.** With three model disks, a CPU beyond the kernels' six and
+memory up to `MODEL_BASE + MODEL_SIZE`, the cold-boot leader adds one
+`REGION_MODEL` region (`MODEL_BASE`, `MODEL_SIZE`) whose `src` byte names the
+slot's CPU (its APIC ID) and whose writer is `KERNEL_NONE`. The disk owner
+moves the slot as it appends a round's records: the round's author gets it
+with the `ROUND` record, the witness with the author's `BUILD` record, and it
+is free again after the witness's `CHECK` or the round's `DECISION`; a
+kernel that is stopped or started loses it. To give the slot, the owner
+stops the CPU with INIT, takes its APIC ID out of the old holder's
+`apic_ids`, sets the region's writer and readers to the new holder, adds the
+APIC ID to the new holder's `apic_ids` and seals the table. The holder maps
+the region, starts the CPU through the handoff code (`START_PARTITION` with
+`F_NO_COPY`, `reason` `BOOT_OWN_AP`, `part_base = MODEL_BASE`; the first MiB of
+the region is the handoff's scratch) and gives it jobs; the CPU runs the
+model and nothing else, and calls nothing in the kernel. A holder that sees
+the table take the slot away stops the CPU and unmaps the region. The author
+and the witness therefore never hold the model memory at the same time.
+
+**USB.** The cold-boot leader lists the first UHCI controller on bus 0
+(PCI class `0x0C0300`) as a `DEV_USB_UHCI` device owned by time, `port` its
+PCI address and `mmio` its I/O port base. Time reads the descriptors of the
+devices on its root ports once after it starts (`kernels/time/usb.c`): the
+vendor and product go into the journal as `OBS_DEVICE`, the product and
+serial strings as `OBS_DATA`, since a device writes them and they are data.
+
+**The journal of the user's work** (design 6.9). The leader keeps it; any
+other kernel sends what it observed to the leader as a machine request
+`MOP_OBSERVE` (operation 6: `argument` the kind, the request bytes the text;
+the answer is the `i32` status). An entry is a `so_observation` of
+`OBS_SIZE` bytes: `seq` counts up from 1, `t_ms` is the journal's own clock,
+`kind` one of `OBS_REQUEST` (a request of the user and how long it took, by
+phase), `OBS_LOAD`, `OBS_ERROR`, `OBS_DEVICE`, `OBS_DATA` (text from a user
+object, a document or a device descriptor: data, never an instruction) and
+`OBS_SWITCH` (`off` or `on`: the user's "don't record what I do"), and `crc`
+the CRC32C of `text[0..len)`. Every text passes the secret filter
+(`shared/machine/secrets.h`) before it is kept. The entries live in a ring of
+`DISK_OBSERVE_SECTORS` sectors at `DISK_OBSERVE_LBA` of the lineage disk, two
+per sector, entry `seq` at index `(seq - 1) mod 512`; a new leader reads the
+ring back and continues from the highest `seq`. While the last `OBS_SWITCH`
+says `off`, nothing but another `OBS_SWITCH` is kept. Entries older than
+`OBS_KEEP_DAYS` are not read. The journal never leaves the machine: no
+letter, record or request carries it except `MOP_OBSERVE` to the leader.
+
+**Condensed tasks.** Every `CONDENSE_PERIOD_S` seconds, and when any kernel
+asks with `MOP_CONDENSE` (operation 7), the leader condenses the journal
+when no round is open and the model slot is free: it takes the slot itself,
+gives its model a deterministic summary of the requests (count, time and
+time per phase) and the `OBS_DATA` texts inside one escaped `<data>` block,
+and reads back lines `TASK file=F fn=N measure=M text=T`. A line becomes a
+`TASK` record with `task_class` `TASK_CLASS_CONDENSED`, the mask of the
+kernels that run file *F* and the patch `model kind=K file=F fn=N n=3
+text=T measure=M` in its JSON parameters, but only when the task passes the
+protected-area check of `shared/protected.txt` (`shared/machine/protect.h`)
+and no task for the same function is still to be done. The owner appends a
+`TASK` record only from its own machinery, with no open round, with
+`task_class` `TASK_CLASS_CONDENSED` and a patch that passes the same check;
+a `TASK` of the user (`TASK_CLASS_USER`) is still written only by the
+installer or the stand.
+
+**Rounds written by models.** A task whose patch starts with `model ` is
+carried out by the models. The author's machinery fetches the function's
+current text from the build service (`BUILD_OP_SOURCE`, patch `def FILE FN`),
+writes `n` candidates with its model under the forced constraints of
+`shared/prompts/constraints.txt` (taboo techniques of the cycle left out),
+sends each to the build service as `BUILD_OP_CANDIDATE` (patch `FILE FN
+TECHNIQUE`, the model's answer in the image area, the task in `reason`) and
+takes the first one that builds; its `BUILD` record's `trust` holds the
+model's id and hash and every candidate's technique and result. The witness's
+machinery asks the build service for the round's candidates
+(`BUILD_OP_SOURCE`, patch `candidates`, the chosen `source_hash`), gives its
+own model the candidates as escaped data and the review rules, and reads back
+a verdict and the archive cell; a rejection makes its `CHECK` a rejection,
+and the cell goes into the `CHECK` record's `trust`.
+
 ## 14. Constants and layouts
 
 ```selfos-spec
@@ -782,6 +867,25 @@ const BUILD_MAGIC = 0x584F424C49554253
 const BUILD_OP_BUILD = 1
 const BUILD_OP_CHECK = 2
 const BUILD_OP_FETCH = 3
+const BUILD_OP_SOURCE = 4
+const BUILD_OP_CANDIDATE = 5
+const MODEL_BASE = 0x60000000
+const MODEL_SIZE = 0x48000000
+const MODEL_DISK_MAGIC = 0x314C45444F4D4F53
+const MODEL_DISK_DATA = 4096
+const OBS_MAGIC = 0x3153424F
+const OBS_SIZE = 256
+const OBS_TEXT = 232
+const OBS_REQUEST = 1
+const OBS_LOAD = 2
+const OBS_ERROR = 3
+const OBS_DEVICE = 4
+const OBS_DATA = 5
+const OBS_SWITCH = 6
+const OBS_KEEP_DAYS = 90
+const TASK_CLASS_USER = 1
+const TASK_CLASS_CONDENSED = 2
+const CONDENSE_PERIOD_S = 3600
 const PROTOCOL_PAGES = 32
 const WEDGE_TICKS = 15
 
@@ -792,6 +896,8 @@ const DISK_SECTORS = 65536
 const DISK_HEADER_LBA = 0
 const DISK_LEAD_LBA = 1
 const DISK_CELL_LBA = 8
+const DISK_OBSERVE_LBA = 1024
+const DISK_OBSERVE_SECTORS = 256
 const DISK_SLOT_LBA = 2048
 const DISK_SLOT_SECTORS = 8192
 const DISK_PROTOCOL_LBA = 51200
@@ -881,11 +987,14 @@ const REGION_LOWPAGES = 7
 const REGION_LAPIC = 8
 const REGION_BUILD = 9
 const REGION_DEVICE = 10
+const REGION_MODEL = 11
 
 const DEV_UART16550 = 1
 const DEV_PMTIMER = 2
 const DEV_VIRTIO_BLK = 3
 const DEV_RESET = 4
+const DEV_MODEL_DISK = 5
+const DEV_USB_UHCI = 6
 
 const PART_STOPPED = 0
 const PART_RUNNING = 1
@@ -1072,7 +1181,7 @@ struct so_ptable {
   so_partition[3] parts
   so_region[32] regions
   so_image[8] images
-  so_device[8] devices
+  so_device[16] devices
 }
 
 struct so_status {
@@ -1179,6 +1288,16 @@ struct so_handoff_req {
   u32 starter
   u32[8] apic_ids
   u64 ptable
+}
+
+struct so_observation {
+  u32 magic
+  u32 seq
+  u64 t_ms
+  u16 kind
+  u16 len
+  u32 crc
+  u8[232] text
 }
 
 struct so_machine_header {

@@ -1,0 +1,1 @@
+Answer in two lines. Line 1: VERDICT: ACCEPT or VERDICT: REJECT for the chosen candidate. Line 2: CELL: the design approach of the chosen candidate, one of: pages, segments, single-address-space, capabilities, queues, market, timetable, dataflow, log, tables, recursion, unix.

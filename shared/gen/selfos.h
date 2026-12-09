@@ -74,6 +74,25 @@
 #define SO_BUILD_OP_BUILD 0x1ULL
 #define SO_BUILD_OP_CHECK 0x2ULL
 #define SO_BUILD_OP_FETCH 0x3ULL
+#define SO_BUILD_OP_SOURCE 0x4ULL
+#define SO_BUILD_OP_CANDIDATE 0x5ULL
+#define SO_MODEL_BASE 0x60000000ULL
+#define SO_MODEL_SIZE 0x48000000ULL
+#define SO_MODEL_DISK_MAGIC 0x314C45444F4D4F53ULL
+#define SO_MODEL_DISK_DATA 0x1000ULL
+#define SO_OBS_MAGIC 0x3153424FULL
+#define SO_OBS_SIZE 0x100ULL
+#define SO_OBS_TEXT 0xE8ULL
+#define SO_OBS_REQUEST 0x1ULL
+#define SO_OBS_LOAD 0x2ULL
+#define SO_OBS_ERROR 0x3ULL
+#define SO_OBS_DEVICE 0x4ULL
+#define SO_OBS_DATA 0x5ULL
+#define SO_OBS_SWITCH 0x6ULL
+#define SO_OBS_KEEP_DAYS 0x5AULL
+#define SO_TASK_CLASS_USER 0x1ULL
+#define SO_TASK_CLASS_CONDENSED 0x2ULL
+#define SO_CONDENSE_PERIOD_S 0xE10ULL
 #define SO_PROTOCOL_PAGES 0x20ULL
 #define SO_WEDGE_TICKS 0xFULL
 #define SO_SECTOR_SIZE 0x200ULL
@@ -83,6 +102,8 @@
 #define SO_DISK_HEADER_LBA 0x0ULL
 #define SO_DISK_LEAD_LBA 0x1ULL
 #define SO_DISK_CELL_LBA 0x8ULL
+#define SO_DISK_OBSERVE_LBA 0x400ULL
+#define SO_DISK_OBSERVE_SECTORS 0x100ULL
 #define SO_DISK_SLOT_LBA 0x800ULL
 #define SO_DISK_SLOT_SECTORS 0x2000ULL
 #define SO_DISK_PROTOCOL_LBA 0xC800ULL
@@ -166,10 +187,13 @@
 #define SO_REGION_LAPIC 0x8ULL
 #define SO_REGION_BUILD 0x9ULL
 #define SO_REGION_DEVICE 0xAULL
+#define SO_REGION_MODEL 0xBULL
 #define SO_DEV_UART16550 0x1ULL
 #define SO_DEV_PMTIMER 0x2ULL
 #define SO_DEV_VIRTIO_BLK 0x3ULL
 #define SO_DEV_RESET 0x4ULL
+#define SO_DEV_MODEL_DISK 0x5ULL
+#define SO_DEV_USB_UHCI 0x6ULL
 #define SO_PART_STOPPED 0x0ULL
 #define SO_PART_RUNNING 0x1ULL
 #define SO_PART_EMPTY 0x2ULL
@@ -461,9 +485,9 @@ struct so_ptable {
     struct so_partition parts[3];
     struct so_region regions[32];
     struct so_image images[8];
-    struct so_device devices[8];
+    struct so_device devices[16];
 };
-_Static_assert(sizeof(struct so_ptable) == 1344, "so_ptable size");
+_Static_assert(sizeof(struct so_ptable) == 1472, "so_ptable size");
 _Static_assert(offsetof(struct so_ptable, magic) == 0, "so_ptable.magic offset");
 _Static_assert(offsetof(struct so_ptable, spec_version) == 8, "so_ptable.spec_version offset");
 _Static_assert(offsetof(struct so_ptable, crc) == 12, "so_ptable.crc offset");
@@ -678,6 +702,24 @@ _Static_assert(offsetof(struct so_handoff_req, reason) == 88, "so_handoff_req.re
 _Static_assert(offsetof(struct so_handoff_req, starter) == 92, "so_handoff_req.starter offset");
 _Static_assert(offsetof(struct so_handoff_req, apic_ids) == 96, "so_handoff_req.apic_ids offset");
 _Static_assert(offsetof(struct so_handoff_req, ptable) == 128, "so_handoff_req.ptable offset");
+
+struct so_observation {
+    uint32_t magic;
+    uint32_t seq;
+    uint64_t t_ms;
+    uint16_t kind;
+    uint16_t len;
+    uint32_t crc;
+    uint8_t text[232];
+};
+_Static_assert(sizeof(struct so_observation) == 256, "so_observation size");
+_Static_assert(offsetof(struct so_observation, magic) == 0, "so_observation.magic offset");
+_Static_assert(offsetof(struct so_observation, seq) == 4, "so_observation.seq offset");
+_Static_assert(offsetof(struct so_observation, t_ms) == 8, "so_observation.t_ms offset");
+_Static_assert(offsetof(struct so_observation, kind) == 16, "so_observation.kind offset");
+_Static_assert(offsetof(struct so_observation, len) == 18, "so_observation.len offset");
+_Static_assert(offsetof(struct so_observation, crc) == 20, "so_observation.crc offset");
+_Static_assert(offsetof(struct so_observation, text) == 24, "so_observation.text offset");
 
 struct so_machine_header {
     uint32_t origin;

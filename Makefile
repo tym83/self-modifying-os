@@ -51,6 +51,21 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 		if [ -n "$$ACCEPT_HANDOFF" ]; then echo "$$got  handoff.bin" > shared/handoff/ACCEPTED; echo "accepted handoff $$got"; \
 		else echo "handoff blob $$got is not the accepted version $$want (shared/handoff/ACCEPTED)"; rm -f $@; exit 1; fi; fi
 
+# ---- the models inside the kernels (docs/models.md): ggml and the runner,
+# built freestanding for each kernel from the pinned llama.cpp release; the
+# pins of MODEL_SET (tools/models.lock) and the prompts are compiled in
+MODEL_SET ?= stand
+INFER_SRC := $(wildcard shared/infer/*.c shared/infer/*.h shared/infer/*.cpp) tools/build-infer.sh tools/models.lock tools/modelslock.py
+$(B)/infer-time/libinfer.a: $(INFER_SRC) $(SPEC_H)
+	INFER_MODELS=$(MODEL_SET) nice sh tools/build-infer.sh time
+$(B)/infer-graph/libinfer.a: $(INFER_SRC) $(SPEC_H)
+	INFER_MODELS=$(MODEL_SET) nice sh tools/build-infer.sh graph
+$(B)/models-lock.h: tools/models.lock tools/modelslock.py
+	python3 tools/modelslock.py header $(MODEL_SET) $@
+$(B)/prompts.h: tools/gen-prompts.py shared/protected.txt $(sort $(wildcard shared/prompts/*.txt shared/prompts/corpus/*.txt))
+	python3 tools/gen-prompts.py $@
+LIBGCC := $(shell gcc -print-libgcc-file-name)
+
 # ---- time (C)
 TIME_C := $(sort $(wildcard kernels/time/*.c))
 TIME_OBJ := $(patsubst kernels/time/%.c,$(B)/time/%.o,$(TIME_C)) $(B)/time/boot_s.o
@@ -60,6 +75,10 @@ $(B)/time/wasm.o: $(B)/wasm_cases.h kernels/time/module-host.h shared/wasm/abi-f
 $(B)/wasm_cases.h: tools/pack-wasm.py shared/wasm/runner.py shared/wasm/expected.json $(wildcard shared/wasm/modules/*.wat) shared/wasm/migration.wat
 	WAT2WASM=$(CURDIR)/deps/wabt-1.0.36/bin/wat2wasm WASM_VALIDATE=$(CURDIR)/deps/wabt-1.0.36/bin/wasm-validate python3 tools/pack-wasm.py
 $(B)/time/wasm_lib.o: TIME_CFLAGS := $(filter-out -mgeneral-regs-only,$(TIME_CFLAGS))
+$(B)/time/machine.o: TIME_CFLAGS += -I$(B)
+MACH_H := shared/machine/machinery.h shared/machine/models.h shared/machine/observe.h shared/machine/protect.h \
+	shared/machine/secrets.h shared/infer/worker.h
+$(B)/time/machine.o: $(B)/models-lock.h $(B)/prompts.h $(MACH_H)
 $(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh tools/restrict-wasm.py kernels/time/wasm-config.h
 	nice sh tools/build-wasm-freestanding.sh
 $(B)/wasm-probe.wasm: shared/wasm/modules/bulk-init-drop.wat
@@ -70,28 +89,30 @@ $(B)/time/%.o: kernels/time/%.c kernels/time/kernel.h $(SPEC_H)
 $(B)/time/boot_s.o: kernels/time/boot.S $(B)/handoff.bin $(B)/wasm-probe.wasm
 	mkdir -p $(B)/time
 	gcc $(TIME_CFLAGS) -DHANDOFF_BIN='"$(B)/handoff.bin"' -c $< -o $@
-$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a
-	ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) $(B)/time-wasm3/libm3.a
+$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a
+	ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) --start-group $(B)/time-wasm3/libm3.a \
+		$(B)/infer-time/libinfer.a $(LIBGCC) --end-group
 
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers
 LISPC := $(sort $(wildcard tools/lispc/*.lisp))
 GRAPH_SRC := kernels/graph/runtime.lisp kernels/graph/letters.lisp kernels/graph/net.lisp \
 	kernels/graph/stubs.lisp kernels/graph/kernel.lisp kernels/graph/pages.lisp kernels/graph/wasm.lisp
-$(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*) $(B)/wasm_cases.h tools/restrict-wasm.py shared/wasm/abi-fixture.h shared/wasm/module-job.h $(SPEC_H)
+$(B)/graph-wamr/libwamr.a: $(wildcard kernels/graph/wamr/*) $(B)/wasm_cases.h tools/restrict-wasm.py shared/wasm/abi-fixture.h shared/wasm/module-job.h $(SPEC_H) \
+		$(B)/models-lock.h $(B)/prompts.h $(MACH_H)
 	nice cmake -S kernels/graph/wamr -B $(B)/graph-wamr
 	+nice $(MAKE) -C $(B)/graph-wamr
 $(B)/graph-handoff.o: $(B)/handoff.bin
 	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.handoff,alloc,load,readonly,code,contents $< $@
 $(B)/graph-probe.o: kernels/graph/wamr/probe.S $(B)/wasm-probe.wasm
 	gcc -c $< -o $@
-$(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
+$(B)/graph-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py $(B)/infer-graph/libinfer.a
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
 	nice sbcl --script tools/lispc/main.lisp $(B)/graph-g$*.lisp.elf 10100000 $(B)/handoff.bin $* 1 shared/gen/selfos.lisp $(GRAPH_SRC)
 	python3 tools/link-graph.py $@ 10000000
 # the interim third kernel graph-b: the same sources as kernel 2 in partition 3
 # (shared/spec.md section 13)
-$(B)/graphb-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py
+$(B)/graphb-g%.elf: $(LISPC) $(GRAPH_SRC) shared/gen/selfos.lisp $(B)/handoff.bin $(B)/graph-wamr/libwamr.a $(B)/graph-handoff.o $(B)/graph-probe.o tools/link-graph.py $(B)/infer-graph/libinfer.a
 	@v=$$(sbcl --version); [ "$$v" = "SBCL $(SBCL_VERSION)" ] || { echo "need SBCL $(SBCL_VERSION), have $$v"; exit 1; }
 	nice sbcl --script tools/lispc/main.lisp $(B)/graphb-g$*.lisp.elf 30100000 $(B)/handoff.bin $* 2 shared/gen/selfos.lisp $(GRAPH_SRC)
 	python3 tools/link-graph.py $@ 30000000

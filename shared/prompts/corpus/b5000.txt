@@ -1,0 +1,1 @@
+Burroughs B5000 (1961): the hardware knew data types. Every word carried tag bits, arrays were reached through descriptors that held base and length, and the processor checked bounds on each access. The operating system was written in a high-level language, and there was no assembler for users: the compiler was the protection boundary.

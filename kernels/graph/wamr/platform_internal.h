@@ -41,6 +41,7 @@ struct graph_services {
     uintptr_t stack_bottom[2];
     uint64_t kernel; /* 1: graph, 2: the interim graph-b (spec section 13) */
     int64_t (*handoff)(uint64_t function, void *request); /* the handoff code, through Lisp */
+    uint64_t entry;  /* the image's ELF entry, where the model CPU starts */
 };
 extern struct graph_services *graph_host;
 #define KNAME (graph_host->kernel == 1 ? "graph" : "graph-b")

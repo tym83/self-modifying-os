@@ -223,8 +223,11 @@ ritual overdue e
     end
     let limit = 30000
     let purpose = note "purpose"
+    # a build or a check may be a model writing or reviewing candidates; on
+    # the emulated stand that takes hours, and the round's own step limit
+    # (the task's limit) is what ends a step that does not come back
     if purpose == "build" or purpose == "check"
-        limit = 3600000
+        limit = 21600000
     end
     if purpose == "start" or purpose == "restore"
         limit = 180000

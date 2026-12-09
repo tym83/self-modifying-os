@@ -37,6 +37,17 @@ static void mach_set_leader(unsigned leader, unsigned standby)
     ptable_seal(ptable);
 }
 static void mach_take_table(void) { paging_make_writable(SO_PTABLE_ADDR, 4096); }
+/* the model slot (shared/machine/models.h): the model CPU runs on time's page
+   tables and the job lives in time's image */
+#define MACH_MODELS 1
+#include "../../shared/infer/worker.h"
+struct model_job time_model_job;
+#define MACH_MODEL_JOB (&time_model_job)
+i32 model_cpu_start(u32 apic);
+void model_cpu_stop(u32 apic);
+static int32_t mach_model_cpu_start(uint32_t apic) { return model_cpu_start(apic); }
+static void mach_model_cpu_stop(uint32_t apic) { model_cpu_stop(apic); }
+static void mach_seal_table(void) { ptable_seal(ptable); }
 #include "../../shared/machine/machinery.h"
 
 void machine_init(const struct so_boot_state *bs) { mach_init(bs); }
@@ -64,5 +75,29 @@ int machine_submit(const struct proto_request_out *r)
 {
     return mach_submit(r->id, r->op, r->arg, r->arg2, r->bytes, r->len);
 }
-void machine_poll(void) { (void)mach_poll(); }
+void machine_poll(void)
+{
+    /* the USB devices' descriptors, once, when the journal has had time to
+       open at the leader (effects path only: a device is not replayed) */
+    static u64 first;
+    static int usb_done;
+    if (!usb_done) {
+        u64 now = obs_rdtsc();
+        if (!first) first = now;
+        else if (now - first > 30000ull * model_tsc_per_ms()) {
+            usb_done = 1;
+            usb_scan();
+        }
+    }
+    (void)mach_poll();
+}
 void machine_serve(const u8 *payload, u32 len) { mach_serve(payload, len); }
+void machine_internal_answer(u32 op, const u8 *payload, u32 len) { internal_answer(op, payload, len); }
+/* the user's work (work.c): what time observed goes to the leader's journal */
+void machine_observe(u16 kind, const char *text, u32 n) { obs_note(kind, text, n); }
+void machine_condense(void)
+{
+    if (internal_submit(MOP_CONDENSE, 0, "", 0)) kprintf("JOURNAL kernel=time condense: request queue full\n");
+    else kprintf("JOURNAL kernel=time condense asked\n");
+}
+u64 machine_tsc_per_ms(void) { return model_tsc_per_ms(); }

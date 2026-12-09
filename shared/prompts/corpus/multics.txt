@@ -1,0 +1,1 @@
+Multics (1969): memory was a set of named segments, and a file was a segment mapped into the address space, not something read through system calls. Protection used rings and per-segment access lists, and a process grew by linking new segments in dynamically at the moment of first use.

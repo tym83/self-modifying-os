@@ -395,6 +395,37 @@ static void mach_set_leader(unsigned leader, unsigned standby)
 }
 /* the Lisp side made the table page writable before it asked (operation 23) */
 static void mach_take_table(void) {}
+/* the model slot (shared/machine/models.h): the model CPU enters through the
+   Lisp entry like every CPU of this kernel, finds its boot info outside the
+   partition, and comes here through operation 40 on a native stack of its own */
+#define MACH_MODELS 1
+#include "../../../shared/infer/worker.h"
+static struct model_job graph_model_job;
+#define MACH_MODEL_JOB (&graph_model_job)
+static struct so_handoff_req model_req;
+static void model_request(uint32_t apic)
+{
+    struct so_ptable *t = (struct so_ptable *)(uintptr_t)SO_PTABLE_ADDR;
+    handoff_request(&model_req, (unsigned)graph_host->kernel, t->parts[graph_host->kernel].generation);
+    model_req.reason = SO_BOOT_OWN_AP;
+    model_req.flags = SO_HANDOFF_F_NO_COPY;
+    model_req.entry = graph_host->entry;
+    model_req.part_base = SO_MODEL_BASE; /* the handoff's scratch is the region's first MiB */
+    model_req.part_size = SO_MODEL_SIZE;
+    model_req.ncpus = 1;
+    model_req.apic_ids[0] = apic;
+}
+static int32_t mach_model_cpu_start(uint32_t apic)
+{
+    model_request(apic);
+    return (int32_t)graph_host->handoff(SO_HANDOFF_FN_START_PARTITION, &model_req);
+}
+static void mach_model_cpu_stop(uint32_t apic)
+{
+    model_request(apic);
+    (void)graph_host->handoff(SO_HANDOFF_FN_STOP_CPUS, &model_req);
+}
+static void mach_seal_table(void) { ptable_seal_c((struct so_ptable *)(uintptr_t)SO_PTABLE_ADDR); }
 #include "../../../shared/machine/machinery.h"
 
 static void proto_console(uint32_t stream, const uint8_t *p, uint32_t n)
@@ -546,6 +577,7 @@ __attribute__((section(".native_entry")))
 uint64_t graph_entry(struct graph_services *host, uint64_t operation, uint64_t argument)
 {
     graph_host = host;
+    if (operation == 40) model_cpu_main(&graph_model_job); /* the model CPU, for good */
     if (operation) {
         while (__atomic_exchange_n(&job_lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
         uint64_t result = operation >= 16 ? machine_work((unsigned)operation, argument)

@@ -1,0 +1,1 @@
+Plan 9 from Bell Labs: every resource is a file server speaking one protocol, 9P, and each process builds its own name space by mounting the servers it wants. The window system, the network and the debugger are all file trees, so one small mechanism replaces many special interfaces.

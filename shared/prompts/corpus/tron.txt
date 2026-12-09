@@ -1,0 +1,1 @@
+TRON and its ITRON kernels: a real-time kernel for devices, with tasks scheduled by fixed priority and time bounds known in advance. Event flags, mailboxes and fixed-size memory pools replace general allocation, because a device must answer within a known time or not at all.

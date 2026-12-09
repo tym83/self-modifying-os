@@ -1,0 +1,1 @@
+The time kernel is freestanding C11 built with gcc -ffreestanding -nostdlib -mgeneral-regs-only: no libc, no floating point. Types: u8 u16 u32 u64 (unsigned), i32 i64, usize (64-bit). The kernel provides memcpy, memset, memcmp, spin_lock(volatile u32 *), spin_unlock(volatile u32 *), panic(const char *) and kprintf. Do not include headers.

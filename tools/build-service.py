@@ -41,6 +41,14 @@ KERNEL_NAMES = {0: "time", 1: "graph", 2: "graphb"}
 TOOLS = ["gcc", "as", "ld", "ar", "ranlib", "objcopy", "sbcl"]
 
 
+sys.path.insert(0, os.path.join(ROOT, "tools", "modelbench"))
+import code as codemod  # noqa: E402  (the definition rules of the measurement)
+
+
+def lang_of_path(path):
+    return {".c": "c", ".h": "c", ".lisp": "lisp", ".amae": "amae"}[os.path.splitext(path)[1]]
+
+
 def tree_hash(root):
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import importlib.util
@@ -226,6 +234,10 @@ class Service:
                 self.do_build(k, req, box)
             elif op == C["BUILD_OP_CHECK"]:
                 self.do_check(k, req, box)
+            elif op == C["BUILD_OP_SOURCE"]:
+                self.do_source(k, req, box)
+            elif op == C["BUILD_OP_CANDIDATE"]:
+                self.do_candidate(k, req, box)
             elif op == C["BUILD_OP_FETCH"]:
                 data = self.store.image(box["image_hash"].hex())
                 if data is None:
@@ -283,6 +295,97 @@ class Service:
             f"seconds={time.time() - t0:.0f} builder={b.tool_hash.hex()[:16]}")
         self.finish(k, req, image=image, status=0, source_hash=bytes.fromhex(source), image_hash=bytes.fromhex(ih),
                     tool_hash=b.tool_hash)
+
+    # ---- the rounds the models write (docs/models.md, shared/spec.md section 11)
+    def candidates_file(self, base, target):
+        d = os.path.join(self.store.path, "candidates")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, f"{base}-{target}.json")
+
+    def do_source(self, k, req, box):
+        """A definition of the target's tree ("def FILE NAME"), or the
+        candidates of the round whose chosen tree is source_hash ("candidates")."""
+        what = box["patch"].split(b"\0")[0].decode()
+        if what == "candidates":
+            src = box["source_hash"].hex()
+            d = os.path.join(self.store.path, "candidates")
+            for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                cands = json.load(open(os.path.join(d, name)))
+                if any(c.get("source") == src for c in cands):
+                    out = [f"Task: {cands[0]['task']}"]
+                    for i, c in enumerate(cands):
+                        state = "built" if c["status"] == 0 else "did not build"
+                        mark = " chosen" if c.get("source") == src else ""
+                        out.append(f"Candidate {i + 1}, technique {c['technique']}, {state}{mark}:\n{c['code'][:1200]}")
+                    text = "\n\n".join(out).encode()[:16000]
+                    log(f"{KERNEL_NAMES[k]} SOURCE candidates of {src[:16]}: {len(cands)}")
+                    self.finish(k, req, image=text, status=0)
+                    return
+            log(f"{KERNEL_NAMES[k]} SOURCE candidates of {src[:16]}: none")
+            self.finish(k, req, image=b"", status=1)
+            return
+        kind, path, name = what.split(" ", 2)
+        if kind != "def":
+            raise RuntimeError(f"unknown source request {what!r}")
+        tree = self.store.tree(box["base_hash"].hex())
+        text = open(os.path.join(tree, path), encoding="utf-8").read()
+        _, body = codemod.show(text, name, lang_of_path(path))
+        log(f"{KERNEL_NAMES[k]} SOURCE {path} {name}: {len(body)} bytes")
+        self.finish(k, req, image=body.encode(), status=0)
+
+    def do_candidate(self, k, req, box):
+        """A candidate written by the author's model: one definition of FILE
+        replaced by the code of the answer, then built like a patch."""
+        path, name, technique = box["patch"].split(b"\0")[0].decode().split(" ", 2)
+        target, gen, base = box["target"], box["generation"], box["base_hash"].hex()
+        n = box["image_size"]
+        o = self.base(k) + C["BUILD_IMAGE_OFFSET"]
+        answer = bytes(self.mem[o:o + n]).decode("utf-8", "replace")
+        task = box["reason"][:box["reason_length"]].decode("utf-8", "replace")
+        lang = lang_of_path(path)
+        if not os.path.isdir(self.store.tree(base)):
+            raise RuntimeError(f"unknown base tree {base[:16]}")
+        block = codemod.clean_block(codemod.code_block(answer, (lang, {"c": "c", "lisp": "lisp"}.get(lang, lang))), lang)
+        entry = {"task": task, "technique": technique, "code": block, "status": 1, "why": ""}
+        names = codemod.defined_names(block, lang)
+        if name not in names:
+            entry["why"] = f"the answer does not define {name}"
+        else:
+            tmp = os.path.join(self.store.path, f"cand-{k}-{req}")
+            shutil.rmtree(tmp, ignore_errors=True)
+            copy_tree(self.store.tree(base), tmp)
+            f = os.path.join(tmp, path)
+            # read before opening for writing: open(f, "w") empties the file
+            new_text = codemod.put_def(open(f, encoding="utf-8").read(), name, block, lang)
+            open(f, "w", encoding="utf-8").write(new_text)
+            source = self.store.put_tree(tmp)
+            shutil.rmtree(tmp)
+            self.store.set_parent(source, base)
+            b = self.builders[k]
+            t0 = time.time()
+            log(f"{KERNEL_NAMES[k]} CANDIDATE target={KERNEL_NAMES[target]} gen={gen} {path} {name} "
+                f"technique={technique} source={source[:16]}")
+            image, tail = b.build(self.store.tree(source), target, gen)
+            if image is None:
+                entry["why"] = "build failed: " + tail[-160:]
+            else:
+                ih = self.store.put_image(image)
+                entry.update(status=0, source=source, image=ih)
+                log(f"{KERNEL_NAMES[k]} CANDIDATE built image={ih[:16]} size={len(image)} seconds={time.time() - t0:.0f}")
+        cf = self.candidates_file(base, target)
+        cands = json.load(open(cf)) if os.path.exists(cf) else []
+        if cands and cands[0]["task"] != task:
+            cands = []  # a new round on the same tree
+        cands.append(entry)
+        json.dump(cands, open(cf, "w"), indent=1)
+        if entry["status"]:
+            log(f"{KERNEL_NAMES[k]} CANDIDATE rejected: {entry['why'][:200]}")
+            why = entry["why"].encode()[-255:]
+            self.finish(k, req, status=1, reason=why, reason_length=len(why))
+            return
+        self.finish(k, req, status=0, source_hash=bytes.fromhex(entry["source"]),
+                    image_hash=bytes.fromhex(entry["image"]), tool_hash=self.builders[k].tool_hash,
+                    image_size=len(self.store.image(entry["image"])))
 
     def do_check(self, k, req, box):
         source, ih = box["source_hash"].hex(), box["image_hash"].hex()

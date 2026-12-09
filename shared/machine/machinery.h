@@ -39,6 +39,16 @@
 #define MACH_ROUND_RECORDS 64u
 
 enum { MOP_READ = 2, MOP_WRITE = 3, MOP_STOP = 4, MOP_START = 5 };
+#ifdef MACH_MODELS
+static void owner_model_follow(const struct so_lineage_record *r);
+static void owner_model_drop(unsigned k);
+static void arch_absorb(const struct so_lineage_record *r);
+static void arch_reset(void);
+static void obs_open(void);
+static uint32_t obs_execute(uint32_t op, uint32_t arg, const uint8_t *bytes, uint32_t len, uint8_t *ans);
+static void internal_answer(uint32_t op, const uint8_t *ans, uint32_t n);
+static const char *task_rule(const struct so_lineage_record *r);
+#endif
 
 static void mach_copy(void *d, const void *s, size_t n)
 {
@@ -219,7 +229,13 @@ static const char *record_rule(const struct so_lineage_record *r)
     const struct so_lineage_record *p = owner.count ? &owner.head : 0;
     if (r->kind < SO_LIN_GENESIS || r->kind > SO_LIN_TASK) return "unknown kind";
     if (r->kind == SO_LIN_GENESIS) return "GENESIS is written by the installer";
-    if (r->kind == SO_LIN_TASK) return "TASK is written by the user";
+    if (r->kind == SO_LIN_TASK) {
+#ifdef MACH_MODELS
+        return task_rule(r);
+#else
+        return "TASK is written by the user";
+#endif
+    }
     if (!p) return "the chain starts with GENESIS records";
     if (r->kernel > 2 || r->author > 2 || r->witness > 2) return "kernel out of range";
     if (r->kind == SO_LIN_ROUND) {
@@ -293,6 +309,9 @@ static void owner_absorb(const struct so_lineage_record *r)
     }
     owner.head = *r;
     owner.count = r->index + 1;
+#ifdef MACH_MODELS
+    arch_absorb(r);
+#endif
 }
 
 static int record_read(uint32_t i, struct so_lineage_record *r)
@@ -337,6 +356,9 @@ static int32_t owner_append(struct so_lineage_record *r, unsigned writer, int ca
     if (disk_write(SO_DISK_LINEAGE_LBA + (uint64_t)owner.count * MACH_REC_SECTORS, owner.buf, MACH_REC_SECTORS))
         return -(int32_t)SO_LINEAGE_EIO;
     owner_absorb(r);
+#ifdef MACH_MODELS
+    owner_model_follow(r);
+#endif
     char h[17];
     mach_hex(h, r->hash, 8);
     mach_print("LINEAGE kernel=%s append index=%u kind=%u round=%u subject=%s gen=%u decision=%u writer=%s hash=%s\n",
@@ -429,6 +451,9 @@ static int32_t owner_slot_start(unsigned k, uint32_t gen, uint32_t *cpus)
 {
     if (k > 2 || k == MACH_SELF) return -22;
     if (gen != owner.head.sum_generation[k]) return -(int32_t)SO_LINEAGE_EPERM;
+#ifdef MACH_MODELS
+    owner_model_drop(k); /* a restarted kernel holds no model */
+#endif
     const struct mach_generation *g = generation_find(k, gen);
     if (!g) return -(int32_t)SO_LINEAGE_ENOENT;
     int s = -1;
@@ -463,6 +488,9 @@ static int32_t owner_slot_stop(uint32_t arg, uint32_t *cpus)
 {
     unsigned k = arg & 0xFF;
     if (k > 2 || (arg & ~(0xFFu | (uint32_t)SO_SLOT_RESET))) return -22;
+#ifdef MACH_MODELS
+    owner_model_drop(k);
+#endif
     if (arg & SO_SLOT_RESET) {
         if (owner.reset_port < 0) return -38;
         owner.cell[k].rollback = 1;
@@ -513,7 +541,14 @@ static uint32_t owner_execute(unsigned origin, uint32_t op, uint32_t arg, uint32
         status = op == MOP_STOP ? owner_slot_stop(arg, &cpus) : owner_slot_start(arg, arg2, &cpus);
         mach_copy(ans + 4, &cpus, 4);
         n = 8;
-    } else status = -22;
+    }
+#ifdef MACH_MODELS
+    else if (op >= 6 && op <= 8) {
+        (void)arg2;
+        return obs_execute(op, arg, bytes, len, ans);
+    }
+#endif
+    else status = -22;
     mach_copy(ans, &status, 4);
     return n;
 }
@@ -561,6 +596,9 @@ static int owner_open(void)
     owner.has_protocol = 0;
     for (unsigned k = 0; k < 3; k++) owner.ngen[k] = 0;
     mach_zero(&owner.head, sizeof owner.head);
+#ifdef MACH_MODELS
+    arch_reset();
+#endif
     static struct so_lineage_record r;
     for (uint32_t i = 0; i < SO_LINEAGE_MAX; i++) {
         if (record_read(i, &r)) return -8;
@@ -575,6 +613,9 @@ static int owner_open(void)
         owner_absorb(&r);
     }
     owner.ready = 1;
+#ifdef MACH_MODELS
+    obs_open();
+#endif
     char h[17];
     mach_hex(h, owner.head.hash, 8);
     mach_print("LINEAGE kernel=%s owner records=%u head=%s round=%u open=%u gens=%u,%u,%u leader=%s\n",
@@ -658,9 +699,10 @@ static void owner_take_planned(void)
 }
 
 /* ---- the requesting side ---- */
-enum { L_FREE = 0, L_NEW, L_MAIL, L_READY, L_FORWARDED };
+enum { L_FREE = 0, L_NEW, L_MAIL, L_READY, L_FORWARDED, L_MODEL };
 struct mach_local {
     uint32_t state, id, op, arg, arg2, len, mail, sent_to;
+    uint32_t mverdict; /* the witness's model: 0 did not review, 1 accepts, 2 rejects */
     uint8_t bytes[SO_LINEAGE_RECORD_SIZE];
 };
 static struct mach_local local[MACH_LOCAL];
@@ -685,13 +727,20 @@ static int mach_submit(uint32_t id, uint32_t op, uint32_t arg, uint32_t arg2, co
 
 static void local_answer(struct mach_local *l, const uint8_t *ans, uint32_t n)
 {
+#ifdef MACH_MODELS
+    if ((l->id & 0xF0000000u) == 0xF0000000u) { /* the machinery's own request (observe.h) */
+        internal_answer(l->op, ans, n);
+        l->state = L_FREE;
+        return;
+    }
+#endif
     mach_answer(l->id, ans, n);
     l->state = L_FREE;
 }
 
 /* BUILD and CHECK records are completed here, through this kernel's own
    mailbox, before they go to the owner. */
-static void local_mail_start(struct mach_local *l)
+static void local_mail_start_plain(struct mach_local *l)
 {
     struct so_lineage_record *r = (struct so_lineage_record *)(void *)l->bytes;
     volatile struct so_build_mailbox *m = mailbox();
@@ -716,6 +765,20 @@ static void local_mail_start(struct mach_local *l)
     l->state = L_MAIL;
     mach_print("BUILD kernel=%s request=%u op=%u subject=%s\n", mach_kname(MACH_SELF), l->mail, op,
                mach_kname(r->kernel));
+}
+
+#ifdef MACH_MODELS
+#include "models.h"
+#endif
+static void local_mail_start(struct mach_local *l)
+{
+    l->mverdict = 0;
+#ifdef MACH_MODELS
+    const struct so_lineage_record *r = (const struct so_lineage_record *)(const void *)l->bytes;
+    if (model_task(r)) { model_begin(l, 1); return; }
+    if (model_on() && r->kind == SO_LIN_CHECK) { model_begin(l, 0); return; }
+#endif
+    local_mail_start_plain(l);
 }
 
 static int local_mail_finish(struct mach_local *l)
@@ -744,8 +807,15 @@ static int local_mail_finish(struct mach_local *l)
     } else {
         r->decision = m->status == 0 ? SO_CHECK_PASS : SO_CHECK_REJECT;
         uint32_t n = m->reason_length < sizeof r->reason ? m->reason_length : sizeof r->reason;
-        for (uint32_t i = 0; i < n; i++) r->reason[i] = m->reason[i];
-        r->reason_length = n;
+        uint32_t at = 0;
+        if (l->mverdict == 2) { /* the witness's model votes against: the check fails */
+            static const char w[] = "witness model rejects; ";
+            for (; at < sizeof w - 1; at++) r->reason[at] = (uint8_t)w[at];
+            r->decision = SO_CHECK_REJECT;
+        }
+        if (n > sizeof r->reason - at) n = sizeof r->reason - at;
+        for (uint32_t i = 0; i < n; i++) r->reason[at + i] = m->reason[i];
+        r->reason_length = at + n;
         for (int i = 0; i < 32; i++) r->tool_hash[i] = m->tool_hash[i];
         mach_print("CHECK kernel=%s request=%u result=%s\n", mach_kname(MACH_SELF), l->mail,
                    r->decision == SO_CHECK_PASS ? "pass" : "reject");
@@ -767,8 +837,18 @@ static int mach_poll(void)
         moved = 1;
     }
 #endif
+#ifdef MACH_MODELS
+    if (!ms.l && !ms.condense) moved |= model_follow(0);
+    if (mach_leader() == MACH_SELF && owner.ready) {
+        obs_load();
+        moved |= condense_step();
+    }
+#endif
     for (unsigned i = 0; i < MACH_LOCAL; i++) {
         struct mach_local *l = &local[i];
+#ifdef MACH_MODELS
+        if (l->state == L_MODEL) moved |= model_step(l);
+#endif
         if (l->state == L_NEW) {
             const struct so_lineage_record *r = (const void *)l->bytes;
             if (!mach_available) {
@@ -821,7 +901,7 @@ static void mach_serve(const uint8_t *payload, uint32_t len)
         int32_t status = -(int32_t)SO_LINEAGE_EIO;
         mach_zero(mach_scratch + sizeof h, 8);
         mach_copy(mach_scratch + sizeof h, &status, 4);
-        n = h.operation == MOP_WRITE ? 40 : h.operation == MOP_READ ? 4 : 8;
+        n = h.operation == MOP_WRITE ? 40 : h.operation == MOP_READ || h.operation >= 6 ? 4 : 8;
     } else
         n = owner_execute(h.origin, h.operation, h.argument, h.argument2, req, h.length, mach_scratch + sizeof h);
     h.length = n;
@@ -852,6 +932,9 @@ static void mach_init(const struct so_boot_state *bs)
     mach_available = 0;
     for (unsigned i = 0; i < t->ndevice; i++)
         if (t->devices[i].type == SO_DEV_VIRTIO_BLK) mach_available = 1;
+#ifdef MACH_MODELS
+    model_init();
+#endif
     if (!mach_available || mach_leader() != MACH_SELF) return;
     int rc = owner_open();
     if (rc) { mach_print("LINEAGE kernel=%s cannot open the disk: %d\n", mach_kname(MACH_SELF), rc); return; }

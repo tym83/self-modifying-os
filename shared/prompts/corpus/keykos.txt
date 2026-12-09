@@ -1,0 +1,1 @@
+KeyKOS and EROS: no access control lists and no global names. A program can touch only what it holds a key to, keys are passed in messages, and the whole state of the machine is checkpointed to disk every few minutes, so after a power cut the system continues from the last checkpoint instead of booting.

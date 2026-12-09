@@ -729,14 +729,19 @@
   (setf (cpu-field +cpu-apic+) apic)
   (heap-init slot)
   (init-globals)
+  (when (= slot 2)
+    ;; a model CPU started with a whole-partition restart has no role here
+    (%halt-forever))
   (if (= slot 0)
       (boot-first-cpu bootinfo)
       (progn
         (while (= (%ld (%label-addr "release.word")) 0) (%pause))
         (tables-load)
         (paging-load)
-        (%handoff +handoff-fn-lapic-enable+ 0 0 0)))
-  (main-loop slot))
+        (when (= slot 1) (%handoff +handoff-fn-lapic-enable+ 0 0 0))))
+  (if (= slot 3)
+      (wasm-work 40 0) ; the model CPU runs the models' C code and never comes back
+      (main-loop slot)))
 
 (defun boot-first-cpu (bootinfo)
   (dotimes (i 128) (%st (+ +shared-state+ 64 (* 8 i)) 0))

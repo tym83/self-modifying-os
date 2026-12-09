@@ -3,8 +3,13 @@
 ;;;; reload after LGDT. Written in the instruction syntax of tools/lispc/asm.lisp.
 
 ;;; ELF entry. The trampoline passes RDI = boot info, RSI = CPU slot, RDX = APIC ID.
+;;; A CPU whose boot info names memory outside the partition is the model CPU
+;;; (shared/machine/models.h): it takes slot 3, never another CPU's slot.
 (defasm _start 0
   (:cli)
+  (:mov :rax (:mem :rdi 32)) (:mov :rcx +part-base+) (:cmp :rax :rcx) (:jcc :e "start.own")
+  (:mov :rsi 3)
+  (:label "start.own")
   (:mov :rax :rsi) (:shl :rax 12) (:mov :r14 +cpu-area+) (:add :r14 :rax)
   (:mov :rax :rsi) (:shl :rax 20) (:mov :r15 +vstack-area+) (:add :r15 :rax)
   (:mov (:mem :r14 56) :r15)
