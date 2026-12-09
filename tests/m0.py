@@ -329,7 +329,8 @@ def run_checks(com, qmp):
         if l.startswith("STAT kernel=time"):
             seq_after = stat_value(l, "seq_graph")
             break
-    g2_stats = [l for l in c2.lines()[n2:] if l.startswith("STAT kernel=graph")]
+    # count only what generation 2 printed: a STAT from generation 1 can land between n2 and the restart
+    g2_stats = [l for l in c2.lines()[(ib2 if ib2 is not None else n2):] if l.startswith("STAT kernel=graph")]
     recv = [stat_value(l, "recv_time") for l in g2_stats]
     report("4 restart graph from second image",
            bool(rs and b2 and res and peer) and rs.group(1) == "2" and b2.group(1) == "2,3" and image_ok
