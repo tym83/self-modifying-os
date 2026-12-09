@@ -281,7 +281,7 @@ def request(m, line, timeout=1800):
             if mm:
                 return t - t0, int(mm.group(1))
         time.sleep(0.05)
-    raise RuntimeError(f"no answer to {line!r}")
+    raise RuntimeError(f"no answer to {line!r} in {timeout} s")
 
 
 def median(xs):
@@ -433,31 +433,24 @@ def scenario_9():
             request(m, line)
         m.send(1, "condense\r")
 
-        answered = []
-
+        # the leader condenses again every hour, so a round that fails is
+        # followed by another task; wait for time's new generation to pass
+        # its probation, or for the scenario's time to run out
         def time_accepted():
-            ch = m.live_chain()
-            got, _ = accepted_model_rounds(m, ch)
-            if any(r["target"] == 0 for r in got):
-                return True
-            condensed = recs_task(ch, 2)
-            decided = [d for d in recs(ch, "LIN_DECISION") if d["decision"] != S["DECIDE_ABORT"]]
-            if condensed and len(decided) >= len(condensed):
-                return True  # every condensed task was decided, none rebuilt time
-            if m.lines(r"JOURNAL kernel=\S+ condense answer:"):
-                answered.append(time.monotonic())
-                return not condensed and time.monotonic() - answered[0] > 600
-            return False
+            got, _ = accepted_model_rounds(m, m.live_chain())
+            return any(r["target"] == 0 for r in got)
 
         m.until(time_accepted, int(os.environ.get("M2_S9_HOURS", "24")) * 3600, "time rebuilt from a condensed task")
         chain = m.live_chain()
         got, notes = accepted_model_rounds(m, chain)
         m0.log("scenario 9 rounds: " + "; ".join(notes))
-        # time restarts with its new generation; measure when it answers again
-        if any(r["target"] == 0 for r in got):
-            m.until(lambda: m.lines(r"HB kernel=time"), 600, "time answers")
-            time.sleep(30)
-        after = [request(m, HELD_OUT) for _ in range(3)]
+        # time runs the generation the lineage settled on: wait for its
+        # heartbeat after its last boot, then for the console to settle
+        boots = m.lines(r"BOOT kernel=time gen=")
+        since = boots[-1][0] if boots else 0
+        m.until(lambda: any(t > since + 30 for t, _, _, _ in m.lines(r"HB kernel=time")), 1800, "time answers")
+        time.sleep(30)
+        after = [request(m, HELD_OUT, 900) for _ in range(3)]
         m0.log(f"scenario 9: held-out after (host s, guest us) {after}")
     finally:
         m.stop()
