@@ -38,11 +38,12 @@ SECTIONS {{
  /DISCARD/ : {{ *(.eh_frame) *(.note .note.*) *(.comment) }}
 }}
 ''')
+# Existing external m0 oracles locate Lisp symbols through this map; the
+# checker that link-clean.py runs needs it too, so it is written first.
+out.with_suffix(out.suffix + '.map').write_bytes(pathlib.Path(str(source) + '.map').read_bytes())
 # the models (docs/models.md): ggml and the runner, and gcc's helpers they need
 libgcc = subprocess.run(['gcc', '-print-libgcc-file-name'], check=True, capture_output=True, text=True).stdout.strip()
 subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('link-clean.py')), str(out), 'ld', '-nostdlib', '-static', '-z', 'max-page-size=0x1000', '--no-dynamic-linker',
                 '--gc-sections', '-u', 'graph_entry', '-T', str(script), '-o', str(out), str(obj),
                 'build/graph-handoff.o', 'build/graph-probe.o', '--start-group', 'build/graph-wamr/libwamr.a',
                 'build/infer-graph/libinfer.a', libgcc, '--end-group'], check=True)
-# Existing external m0 oracles locate Lisp symbols through this map.
-out.with_suffix(out.suffix + '.map').write_bytes(pathlib.Path(str(source) + '.map').read_bytes())
