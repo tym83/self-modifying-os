@@ -216,6 +216,9 @@ class Machine:
         for log in self.com.values():
             time.sleep(0.3)
             log.stop = True
+        # the guest's RAM file holds up to the whole guest memory; the next start makes a new one
+        if os.path.exists(self.ram):
+            os.remove(self.ram)
         for s in self.sock.values():
             s.close()
 
