@@ -89,9 +89,9 @@ $(B)/time/%.o: kernels/time/%.c kernels/time/kernel.h $(SPEC_H)
 $(B)/time/boot_s.o: kernels/time/boot.S $(B)/handoff.bin $(B)/wasm-probe.wasm
 	mkdir -p $(B)/time
 	gcc $(TIME_CFLAGS) -DHANDOFF_BIN='"$(B)/handoff.bin"' -c $< -o $@
-$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a
-	ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) --start-group $(B)/time-wasm3/libm3.a \
-		$(B)/infer-time/libinfer.a $(LIBGCC) --end-group
+$(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld tools/link-clean.py $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a
+	python3 tools/link-clean.py $@ ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) \
+		--start-group $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a $(LIBGCC) --end-group
 
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers

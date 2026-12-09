@@ -11,6 +11,10 @@ SECTIONS
     . = ALIGN(4096);
     .handoff : { KEEP(*(.handoff)) }
     . = ALIGN(4096);
+    /* RODATA_PAD moves the constants away from the code by a few cache
+       lines when a layout happens to put forbidden bytes into the code
+       (tools/link-clean.py) */
+    . = . + RODATA_PAD;
     .rodata : { *(.rodata .rodata.*) }
     . = ALIGN(4096);
     .data : { *(.data .data.*) }

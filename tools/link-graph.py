@@ -29,6 +29,7 @@ SECTIONS {{
  . = {part + 0x200000:#x};
  .text : {{ KEEP(*(.native_entry)) *(.text .text.*) }}
  . = ALIGN(4096);
+ . = . + RODATA_PAD;
  .rodata : {{ *(.rodata .rodata.*) }}
  . = ALIGN(4096);
  .data : {{ *(.data .data.*) }}
@@ -39,7 +40,7 @@ SECTIONS {{
 ''')
 # the models (docs/models.md): ggml and the runner, and gcc's helpers they need
 libgcc = subprocess.run(['gcc', '-print-libgcc-file-name'], check=True, capture_output=True, text=True).stdout.strip()
-subprocess.run(['ld', '-nostdlib', '-static', '-z', 'max-page-size=0x1000', '--no-dynamic-linker',
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('link-clean.py')), str(out), 'ld', '-nostdlib', '-static', '-z', 'max-page-size=0x1000', '--no-dynamic-linker',
                 '--gc-sections', '-u', 'graph_entry', '-T', str(script), '-o', str(out), str(obj),
                 'build/graph-handoff.o', 'build/graph-probe.o', '--start-group', 'build/graph-wamr/libwamr.a',
                 'build/infer-graph/libinfer.a', libgcc, '--end-group'], check=True)
