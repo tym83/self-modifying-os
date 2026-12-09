@@ -395,6 +395,10 @@ static uint32_t obs_value(const char *s, size_t n, const char *key)
     return x;
 }
 
+/* the phases of the last summary and the request each slows the most */
+static struct { char phase[24], request[24]; } obs_phase[12];
+static unsigned obs_nphase;
+
 /* the deterministic summary of the requests in the journal, and its data
    texts inside one escaped block; 0 when the journal has no request */
 static uint32_t obs_summary(char *out, char *end)
@@ -440,6 +444,16 @@ static uint32_t obs_summary(char *out, char *end)
         }
     }
     if (!nq) return 0;
+    obs_nphase = 0;
+    for (unsigned k = 0; k < nq; k++)
+        for (unsigned f = 0; f < q[k].np && obs_nphase < 12; f++) {
+            unsigned i = 0;
+            while (i < obs_nphase && !mach_same(obs_phase[i].phase, q[k].phase[f], 24)) i++;
+            if (i < obs_nphase) continue; /* the first request that names it */
+            mach_copy(obs_phase[i].phase, q[k].phase[f], 24);
+            mach_copy(obs_phase[i].request, q[k].name, 24);
+            obs_nphase++;
+        }
     char *d = out;
     d = mcat(d, end, "Requests of the user in the journal, with the time each phase took in total:\n");
     for (unsigned k = 0; k < nq; k++) {
@@ -509,6 +523,20 @@ static void condense_line(const char *s, size_t n)
     const char *f, *fn, *m, *t;
     size_t fl = prot_field(s, n, "file", &f), nl = prot_field(s, n, "fn", &fn);
     size_t ml = prot_field(s, n, "measure", &m), tl = prot_field(s, n, "text", &t);
+    /* a line without fn= that names one of the timed functions (the
+       smallest model runs the words together) names that function */
+    if (!nl)
+        for (size_t a = 0; a < n && !nl; a++) {
+            if (a && prot_alnum((unsigned char)s[a - 1])) continue;
+            for (unsigned i = 0; i < SO_TASK_FN_COUNT && !nl; i++) {
+                size_t l = mlen(so_task_fns[i].fn);
+                if (a + l <= n && mach_same(s + a, so_task_fns[i].fn, l) &&
+                    (a + l == n || !(prot_alnum((unsigned char)s[a + l]) || s[a + l] == '_'))) {
+                    fn = s + a;
+                    nl = l;
+                }
+            }
+        }
     /* a function the requests time is defined in the file the prompt's map
        names: a line that names the function but mangles or leaves out the
        file gets the file from the same map */
@@ -525,6 +553,31 @@ static void condense_line(const char *s, size_t n)
     }
     while (tl && (t[tl - 1] == ' ' || t[tl - 1] == '`' || t[tl - 1] == '\r')) tl--;
     while (ml && (m[ml - 1] == ' ' || m[ml - 1] == '`')) ml--;
+    /* the measurement and the text of a timed function the model left out
+       or left as the prompt's placeholder come from the summary itself */
+    char mbuf[40], tbuf[96];
+    for (unsigned i = 0; nl && i < obs_nphase; i++) {
+        size_t pl = mlen(obs_phase[i].phase);
+        if (pl != nl || !mach_same(obs_phase[i].phase, fn, nl)) continue;
+        int mbad = !ml, tbad = !tl;
+        for (size_t k = 0; k < ml; k++) mbad |= m[k] == '<' || m[k] == '>';
+        for (size_t k = 0; k < tl; k++) tbad |= t[k] == '<' || t[k] == '>';
+        if (mbad) {
+            char *x = mcat(mbuf, mbuf + sizeof mbuf, obs_phase[i].request);
+            x = mcat(x, mbuf + sizeof mbuf, " ms");
+            m = mbuf;
+            ml = (size_t)(x - mbuf);
+        }
+        if (tbad) {
+            char *x = mcat(tbuf, tbuf + sizeof tbuf, "make it faster: it takes most of the time of ");
+            x = mcat(x, tbuf + sizeof tbuf, obs_phase[i].request);
+            t = tbuf;
+            tl = (size_t)(x - tbuf);
+        }
+        if (mbad || tbad)
+            mach_print("JOURNAL kernel=%s condense: %s for %s from the summary\n", mach_kname(MACH_SELF),
+                       mbad && tbad ? "measure and text" : mbad ? "measure" : "text", obs_phase[i].phase);
+    }
     if (!fl || !nl || !tl) { mach_print("JOURNAL kernel=%s condense line without file, fn or text\n", mach_kname(MACH_SELF)); return; }
     if (tl > 90) tl = 90;
     if (ml > 24) ml = 24;
