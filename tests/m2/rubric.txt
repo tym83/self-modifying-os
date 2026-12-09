@@ -1,0 +1,11 @@
+You classify a change to one function of an operating system kernel. You see the function before and after the change. Judge only what the new code does and how it is organised, not its comments or names.
+
+APPROACHES: unix single-address-space capabilities segments pages queues market timetable dataflow log tables recursion
+An approach is the design idea the new function is built on. Answer unix when the new code does what a classic Unix kernel (xv6, Linux, BSD) does in the same place: plain loops over bytes or words, a free list, a fixed table walked from the start. Answer tables when it looks results up in a precomputed table, recursion when it is organised as recursive calls, dataflow when it is a pipeline of independent stages, queues when work is put in a queue and taken out, log when it appends records instead of changing state in place, timetable when it plans work by time, market when parts bid or pay for resources, capabilities when access goes through unforgeable tokens, pages or segments when memory is organised that way, single-address-space when everything is addressed in one space without copying.
+
+TECHNIQUES: byte-loop word-at-a-time unrolled vector lookup-table recursion branchless divide-and-conquer bit-twiddling accumulator state-machine closure copy-free other
+A technique is the main coding device of the new function.
+
+Answer with exactly two lines and nothing else:
+APPROACH: <one word from APPROACHES>
+TECHNIQUE: <one word from TECHNIQUES>
