@@ -408,21 +408,53 @@ class Service:
         reason = verdict[-1]
         log(f"{KERNEL_NAMES[k]} CHECK {ih[:16]}: {reason}")
         if p.returncode:
-            # the rejected candidate joins the regression corpus for good
-            name = f"rejected-{ih[:16]}"
-            d = os.path.join(corpus, name)
-            if not os.path.isdir(d):
-                os.makedirs(d)
-                shutil.copy(img_path, os.path.join(d, "image.elf"))
-                if os.path.exists(img_path + ".map"):
-                    shutil.copy(img_path + ".map", os.path.join(d, "image.elf.map"))
-                json.dump({"kind": "image", "file": "image.elf", "expect": "reject", "reason": reason},
-                          open(os.path.join(d, "entry.json"), "w"))
-                with open(os.path.join(corpus, "HISTORY"), "a") as f:
-                    f.write(name + "\n")
+            self.add_to_corpus(corpus, ih, img_path, base, source, box["task_class"], reason)
         r = reason.encode()[:255]
         self.finish(k, req, status=0 if p.returncode == 0 else 1, reason=r, reason_length=len(r),
                     tool_hash=self.checker_hash)
+
+    def add_to_corpus(self, corpus, ih, img_path, base, source, task_class, reason):
+        """The rejected candidate joins the regression corpus for good, in the form
+        that reproduces its rejection: a corpus replay sees only the entry, so an
+        image entry can only carry an image fault (invariant 2), and a rejection
+        for the areas a task class may change must keep the patch and the class.
+        Other rejections (a checker regression, tests in the candidate) cannot be
+        replayed from the entry and are not recorded."""
+        if reason.startswith("verdict reject: invariant 2:"):
+            entry = {"kind": "image", "file": "image.elf", "expect": "reject", "reason": reason}
+        elif reason.startswith("verdict reject: invariant 8:") and "may not change" in reason:
+            entry = {"kind": "patch", "file": "change.patch", "base": self.store.tree(base),
+                     "task_class": task_class, "expect": "reject", "reason": reason}
+        else:
+            return
+        name = f"rejected-{ih[:16]}"
+        d = os.path.join(corpus, name)
+        if os.path.isdir(d):
+            return
+        # assembled outside the corpus, so a replay never meets a half-written entry
+        tmp = os.path.join(self.store.path, f"corpus-new-{name}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        if entry["kind"] == "image":
+            shutil.copy(img_path, os.path.join(tmp, "image.elf"))
+            if os.path.exists(img_path + ".map"):
+                shutil.copy(img_path + ".map", os.path.join(tmp, "image.elf.map"))
+        else:
+            trees = os.path.join(self.store.path, "trees")
+            with open(os.path.join(tmp, "change.patch"), "wb") as f:
+                for part in ("Makefile", "boot", "kernels", "shared", "tools"):
+                    a, b = os.path.join(base, part), os.path.join(source, part)
+                    if not (os.path.exists(os.path.join(trees, a)) or os.path.exists(os.path.join(trees, b))):
+                        continue
+                    r = subprocess.run(["diff", "-ruN", "--exclude=build", "--exclude=__pycache__", a, b],
+                                       cwd=trees, stdout=subprocess.PIPE)
+                    if r.returncode > 1:
+                        raise RuntimeError(f"diff of {part} failed for the corpus")
+                    f.write(r.stdout)
+        json.dump(entry, open(os.path.join(tmp, "entry.json"), "w"))
+        os.rename(tmp, d)
+        with open(os.path.join(corpus, "HISTORY"), "a") as f:
+            f.write(name + "\n")
 
     def run(self):
         last = {0: 0, 1: 0, 2: 0}
