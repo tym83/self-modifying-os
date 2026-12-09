@@ -1,0 +1,11 @@
+# The Amae toolchain the kernel protocol (protocol/) is built with.
+# Fields: name, repository, commit, git object id of what is copied, path.
+#
+# The commits are not merged in the Amae repository yet, so they are copied
+# from a clone with `git archive` (docs/briefs/m1b-log.md shows the command)
+# into deps/amae (the whole tree of the compiler commit) and deps/bonds
+# (lib/bonds.amae of the bonds commit). tools/build-protocol.sh recomputes
+# the git tree id of deps/amae and the git blob id of deps/bonds and refuses
+# to build from a copy that differs.
+compiler https://github.com/tym83/amae.git 097e44b49b00bdd752708c03c442f7e3f5172931 tree:f88e81d96cedba1d5a01038e84921ed15200cc37 deps/amae
+bonds https://github.com/tym83/amae.git 61770eeece231974c21d1c9b1668d916d41cca39 blob:2f8d23877f40da829424e3451485bcb6a79caa0e deps/bonds/lib/bonds.amae

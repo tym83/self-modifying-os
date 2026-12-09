@@ -1,0 +1,14 @@
+A planted fault: the graph kernel writes letters of a protocol version its
+neighbours do not know, so none of its letters is read.
+
+--- a/kernels/graph/letters.lisp
++++ b/kernels/graph/letters.lisp
+@@ -84,7 +84,7 @@
+         (let ((tx (tx-buf))
+               (head (%ld (hdr r +so-ring-header-head+)))
+               (seq (%ld (hdr r +so-ring-header-next-seq+))))
+-          (%st16 (+ tx +so-letter-version+) +letter-version+)
++          (%st16 (+ tx +so-letter-version+) (+ +letter-version+ 1))
+           (%st8 (+ tx +so-letter-src+) src)
+           (%st8 (+ tx +so-letter-dst+) dst)
+           (%st8 (+ tx +so-letter-kind+) kind)

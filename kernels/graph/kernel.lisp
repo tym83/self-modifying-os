@@ -411,7 +411,27 @@
 ;;; the third kernel does not hear it either. The third kernel's view counts
 ;;; only while it runs and is itself heard; otherwise the successor decides
 ;;; alone on its own two paths (spec section 3).
+(defun peer-name-or-self (k) (if (= k +self+) (self-name) (peer-name k)))
+
+;;; A planned lead switch (spec section 9): the old leader names the new one
+;;; in the table. The copy follows the table, so a kernel stopped for its
+;;; round by the new leader is not taken for a silent leader; when the new
+;;; leader is this kernel, it takes write access to the table and the disk.
+(defun ptable-follow ()
+  (let ((live (%ld8 (ptable-field +so-ptable-leader+))))
+    (when (and (/= live (%ld8 (+ +ptable-copy+ +so-ptable-leader+)))
+               (= (%ld32 (ptable-field +so-ptable-magic+)) (%ld32 (+ +ptable-copy+ +so-ptable-magic+))))
+      (dotimes (i (truncate +sizeof-so-ptable+ 8))
+        (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
+      (say "LEAD kernel=graph table names leader=" (:str (peer-name-or-self live)) " successor="
+           (:str (peer-name-or-self (%ld8 (+ +ptable-copy+ +so-ptable-successor+)))))
+      (when (= live +self+)
+        (%st (pte-4k +ptable-addr+) (logior +ptable-addr+ 3))
+        (%invlpg +ptable-addr+)
+        (wasm-work 23 0)))))
+
 (defun rule-inbox-probe (inbox probe)
+  (ptable-follow)
   (let* ((k (node-d inbox 0)) (now (node-d probe 0)) (limit (* +silence-beats+ +tick-hz+))
          (w (%ld (status k +so-status-beat+)))
          (acts (list (act-free probe) (act-park (+ +p-inbox+ k) inbox))))
@@ -450,6 +470,7 @@
 ;;; this CPU's heap and then into actions.
 (defconstant +cmd-max+ 80)
 (defconstant +line-len-word+ (+ +shared-state+ #x7F8))
+(defconstant +halt-word+ (+ +shared-state+ 520))    ; the shell's halt: every CPU stops
 (defconstant +line-buf+ (+ +shared-state+ #x800))
 (defun line-text-addr (line) (+ (node-addr line) 32))
 
@@ -486,6 +507,11 @@
              (s (new-agent +k-scribble+)))
          (setf (node-d s 0) (+ 12345 (%ld +ticks-word+)))
          (setq acts (cons (act-connect (+ +p-outbox+ k) s) acts))))
+      ((word-is (car words) "halt")
+       ;; a test of the successor's takeover, as time's shell has it: every
+       ;; CPU of the kernel stops with interrupts masked, so the beat stops
+       (say "HALT kernel=" (:str (self-name)) " ticks=" (%ld +ticks-word+))
+       (%st +halt-word+ 1))
       ((word-is (car words) "stat")
        (say "STATE kernel=graph ticks=" (%ld +ticks-word+) " gcs=" (total-gcs)
             " agents_on_this_cpu=" *agents-live*))
@@ -649,6 +675,9 @@
   (let ((seen-timer (%ld +ctr-timer+)) (seen-letter (%ld +ctr-letter+)))
     (while t
       (%cli)
+      (when (/= (%ld +halt-word+) 0)
+        (when (= slot 0) (log-drain))
+        (%halt-forever))
       (let ((did nil))
         (when (= slot 0)
           (let ((tm (%ld +ctr-timer+)) (lt (%ld +ctr-letter+)))

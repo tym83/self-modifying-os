@@ -275,7 +275,8 @@ static u64 proto_open(const u8 *bytes, u32 length, u64 now)
     length2 = job_string(event, length2, "AMAE_FATE"); length2 = job_string(event, length2, "test");
     length2 = job_string(event, length2, "AMAE_DETERMINISTIC"); length2 = job_string(event, length2, "1");
     proto.debt.now = now;
-    proto.debt.presence_mask = module_hears & 7;
+    /* every present peer arrives as a presence event, as on graph */
+    proto.debt.presence_mask = 1u << SO_KERNEL_TIME;
     if (amae_deliver(&proto, event, length2, &result) || (result > 1 && result < SO_AMAE_EXIT_BASE)) return 3;
     proto_on = 1;
     return 0;
@@ -359,3 +360,5 @@ void protocol_step(u64 now) { (void)proto_call(2, now, 0, 0, 0); }
 void protocol_letter(u32 src, const u8 *p, u32 n) { (void)proto_call(3, 0, src, p, n); }
 void protocol_answer(u32 id, const u8 *p, u32 n) { (void)proto_call(4, 0, id, p, n); }
 int protocol_running(void) { return proto_on; }
+/* the module in the image store does not match its GENESIS record */
+void protocol_close(void) { proto_on = 0; }

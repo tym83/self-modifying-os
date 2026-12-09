@@ -21,7 +21,7 @@ WORK=$(mktemp -d /tmp/repro.XXXXXX)
 A=$WORK/a/src
 B=$WORK/b/a/much/longer/path/src
 ARTIFACTS="build/handoff.bin build/time.elf build/graph-g1.elf build/graph-g2.elf build/graphb-g1.elf build/graphb-g2.elf
-build/selfos.iso build/m1a/loader.efi build/m1a/boot.img build/m1a/lineage.img"
+build/selfos.iso build/m1a/loader.efi build/m1a/boot.img build/m1a/lineage.img build/protocol.wasm"
 for d in "$A" "$B"; do
 	mkdir -p "$d"
 	tar c --exclude=./build --exclude=./.git . | tar x -C "$d"
@@ -30,7 +30,7 @@ for d in "$A" "$B"; do
 	fi
 done
 build() {
-	(cd "$1" && nice make -j4 all m1a-images >"$1.log" 2>&1) || { tail -20 "$1.log"; exit 2; }
+	(cd "$1" && nice make -j4 all m1b-images >"$1.log" 2>&1) || { tail -20 "$1.log"; exit 2; }
 }
 build "$A"
 sleep 2

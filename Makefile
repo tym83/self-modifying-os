@@ -27,7 +27,7 @@ TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
-.PHONY: all check clean m1a-images host-check
+.PHONY: all check clean m1a-images m1b-images host-check
 all: $(B)/selfos.iso
 
 check: all
@@ -139,6 +139,13 @@ $(B)/rounds/%.wasm: tests/rounds/rounds.c $(SPEC_H)
 		$(REPRO) -DSCENARIO=S_$$(echo $* | tr a-z A-Z) -Wl,--no-entry -Wl,-z,stack-size=16384 \
 		-Wl,--initial-memory=131072 -Wl,--max-memory=2097152 -o $@ $<
 m1a-images: $(patsubst %,$(B)/rounds/%.wasm,$(ROUNDS)) $(B)/m1a/boot.img $(B)/m1a/lineage.img $(B)/graphb-g2.elf
+
+# the kernel protocol in Amae (protocol/, design section 6.18): one module that
+# every kernel runs, built with the Amae toolchain pinned in tools/amae.lock
+$(B)/protocol.wasm: protocol/protocol.amae protocol/platform.c tools/build-protocol.sh tools/amae.lock \
+		tools/check-protocol-wasm.py $(SPEC_H)
+	sh tools/build-protocol.sh $@
+m1b-images: m1a-images $(B)/protocol.wasm
 
 clean:
 	rm -rf build

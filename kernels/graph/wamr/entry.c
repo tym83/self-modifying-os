@@ -384,6 +384,17 @@ static void mach_device_writable(uint64_t base, uint64_t size)
         __asm__ volatile("invlpg (%0)" ::"r"(a) : "memory");
     }
 }
+/* a planned lead switch: the old leader names the new one in the table; the
+   Lisp side sees the change and refreshes its copy */
+static void mach_set_leader(unsigned leader, unsigned standby)
+{
+    struct so_ptable *t = (struct so_ptable *)(uintptr_t)SO_PTABLE_ADDR;
+    t->leader = (uint8_t)leader;
+    t->successor = (uint8_t)standby;
+    ptable_seal_c(t);
+}
+/* the Lisp side made the table page writable before it asked (operation 23) */
+static void mach_take_table(void) {}
 #include "../../../shared/machine/machinery.h"
 
 static void proto_console(uint32_t stream, const uint8_t *p, uint32_t n)
@@ -526,6 +537,7 @@ static uint64_t machine_work(unsigned operation, uint64_t argument)
     case 20: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_FREE; return 0;
     case 21: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_QUEUED; return 0;
     case 22: if (mach_available) (void)owner_take_lead((unsigned)argument); return 0;
+    case 23: if (mach_available && !owner.ready) owner_take_planned(); return 0;
     }
     return 1;
 }

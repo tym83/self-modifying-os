@@ -328,8 +328,12 @@ Required exports: `memory`, `amae_init()->i32`, `amae_alloc(i32)->i32`, and
 `amae_alloc`, checks the returned unsigned address and complete length against
 linear memory, copies the event, and calls `amae_step`. Return 0 means all
 souls wait; 1 requests another continue event; 2..255 are errors (3 is stack
-drift, 4 an unsupported interface version in the start event); 256 plus an
-exit code terminates the instance.
+drift, 4 an unsupported interface version in the start event, 5 an event out
+of order: any event before the start event, a second start event, or an event
+after the instance ended, 6 a fault inside the module: a trap of the runtime
+such as exhausted memory, which leaves the instance unusable); 256 plus an
+exit code terminates the instance. A host treats 5 as its own fault and 6 as
+the module's; after either it delivers nothing more to that instance.
 
 A host delivers one event per `amae_step`, in this normative order. The start
 event comes first and alone. After it, among the pending events, the host
@@ -538,13 +542,14 @@ alone (Amae review requirement 3). Record kinds and the owner's rules:
 
 | Kind | Written by | Rule checked by the owner before appending |
 |---|---|---|
-| `GENESIS` | the installer, records 0..2 | kernel *k* gets generation 1 |
+| `GENESIS` | the installer, records 0..3 | kernel *k* gets generation 1; a `GENESIS` with `kernel == IMAGE_PROTOCOL` records the protocol module (its SHA-256 in `image_hash`), which the leader checks before it instantiates the module |
 | `ROUND` | protocol | no open round; `round == sum_round + 1`; target, author and witness are three different kernels |
 | `BUILD` | kernel machinery on a protocol request | the round is open; `kernel` is its target; the writer is its author (`decision` 1) or witness (`decision` 2) |
 | `CHECK` | kernel machinery on a protocol request | the round is open; the writer is its witness; `decision` 1 pass, 2 reject |
 | `DECISION` | protocol | the round is open; `round`, target, author and witness match it; the writer is its author or witness; for `accept`, `generation == sum_generation[target] + 1`, and the round already holds an author `BUILD` and a witness `BUILD` with this record's source and image hashes and a passing witness `CHECK` of that image |
 | `PROBATION` | protocol, or the owner after boot | `decision` 1 (passed): `generation == sum_generation[kernel]`; 2 (rolled back): `generation` is a generation of `kernel` that a `GENESIS` or accepted `DECISION` record names |
-| `LEAD` | kernel machinery on a lead change (`author` is the new leader, `witness` the new standby) | leader and standby are different kernels |
+| `LEAD` | kernel machinery on a lead change (`author` is the new leader, `witness` the new standby), or the protocol of the leader for a planned switch | leader and standby are different kernels; a protocol `LEAD` comes only from the current leader, never while a round is open, and names a new leader other than itself |
+| `TASK` | the user, through the installer or the stand | a task for rounds: `kernel` is the mask of kernels it may target (bit *k* for kernel *k*), `task_class` its class, `reason` its parameters as JSON (`patch`, `class`, `limit` in seconds per step, `probation` in seconds); never from the protocol |
 
 Accepting a new generation therefore takes two different unchanged kernels,
 while restoring an accepted one (`PROBATION` rolled back) takes one (Amae
@@ -554,6 +559,13 @@ review requirement 5).
 `index` at which it must land and the `prev_hash` it expects there. The owner
 appends it only when `index` equals the chain length and `prev_hash` equals
 the head's hash; otherwise it answers `LINEAGE_ECONFLICT` and writes nothing.
+A planned lead switch (design section 6.6) is a `LEAD` record the leader's
+protocol writes: the owner appends it, writes the lead cell, closes the disk,
+and hands the partition table to the new leader (`leader` and `successor`
+set, sealed). The new leader sees itself named in the table, takes write
+access to the table, opens the disk as its owner and serves the requests from
+then on; requests forwarded to the old owner meanwhile are answered with
+`LINEAGE_EIO` and asked again by the protocol.
 Requests are served one at a time by the single owner, so of two decisions for
 one round, prepared against the same head, exactly one lands (Amae review
 requirement 1). Machinery records (`BUILD`, `CHECK`, `LEAD`, the owner's
@@ -800,6 +812,7 @@ const LIN_CHECK = 4
 const LIN_DECISION = 5
 const LIN_PROBATION = 6
 const LIN_LEAD = 7
+const LIN_TASK = 8
 const DECIDE_ACCEPT = 1
 const DECIDE_REJECT = 2
 const DECIDE_ABORT = 3

@@ -156,6 +156,10 @@ class Machine:
         self.boots += 1
         b = self.boots
         self.ram = os.path.join(self.dir, "ram")
+        # power-on: the memory is blank, as after a pulled plug; the file
+        # behind it would otherwise hand the new boot the old mailboxes
+        if os.path.exists(self.ram):
+            os.remove(self.ram)
         if self.service_on:
             self.svc_log = open(os.path.join(self.dir, f"service{b}.log"), "w")
             self.svc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "build-service.py"), "--ram",
