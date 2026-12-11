@@ -165,10 +165,41 @@ def scenario_join():
         m.stop()
 
 
+def scenario_restart():
+    """A relations generation started by the leader: the lead fixture until
+    graph, the new leader, starts relations generation 2; the new kernel must
+    print its BOOT line. On a STOP line the table, the boot record, the
+    identity map and the processors are read over QMP for the log."""
+    m = m1a.Machine("m0b-restart", "lead").start()
+    try:
+        m.com[1].wait(r"^HB kernel=time .*hears=time,graph,relations", 400)
+        time.sleep(5)
+        m.send(1, "halt\r")
+        _, slot = m.com[2].wait(r"^SLOT kernel=graph start subject=relations slot=\d gen=2 rc=\d+", 2400)
+        n = len(m.com[3].items)
+        i, seen = m.com[3].wait(r"^(BOOT kernel=relations gen=2 .*|STOP kernel=relations .*)", 120, n)
+        detail = f"{line((0, slot))} | {seen and seen.group(0)}"
+        if seen and seen.group(0).startswith("STOP"):
+            pt = m.qmp.mem(0x30000000, 0x6000)
+            q = lambda o: struct.unpack_from("<Q", pt, o)[0]  # noqa: E731
+            regs = str(m.qmp.cmd("human-monitor-command", **{"command-line": "info registers -a"}))
+            cpus = []
+            for blk in regs.split("CPU#")[6:8]:
+                rip, rdi = re.search(r"RIP=(\w+)", blk), re.search(r"RDI=(\w+)", blk)
+                cpus.append(f"cpu{blk.split()[0]} rip={rip and rip.group(1)} rdi={rdi and rdi.group(1)}")
+            detail += (f" | table {m.qmp.mem(S('PTABLE_ADDR'), 16).hex()} | boot record "
+                       f"{m.qmp.mem(0x30000000 + S('PART_BOOTINFO_OFFSET'), 40).hex()} | identity map "
+                       f"pml4[0]={q(0):#x} pd1[128]={q(0x3000 + 128 * 8):#x} | " + "; ".join(cpus))
+        m0.report("restart a relations generation started by the leader boots",
+                  bool(seen and seen.group(0).startswith("BOOT")), detail)
+    finally:
+        m.stop()
+
+
 def main():
     only = [x for x in os.environ.get("M0B_ONLY", "").split(",") if x]
     os.makedirs(os.path.join(BUILD, "m1a-run"), exist_ok=True)
-    for name, fn in (("join", scenario_join),):
+    for name, fn in (("join", scenario_join), ("restart", scenario_restart)):
         if not only or name in only:
             try:
                 fn()

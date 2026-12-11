@@ -59,26 +59,59 @@
 - The first module start failed: `wasm_event_start` takes unpadded strings
   and pads them itself.
 
+- **m1a with relations in partition 3.** `tests/m05.sh` gives `m0 10/10`
+  and `m05 7/7`; repro and the planted nondeterminism pass. In `tests/m1a.py`
+  checks 3a, 3b, 3c, 4, 5, 5a, 6a, 6b, 12, 13, 16, 17, 19, 22 and 23 pass with
+  relations as the third kernel. In the accepted round relations is the
+  witness: it builds through its mailbox (`BUILD kernel=relations ...
+  role=witness image=3f8f425c41f99428`), checks (`CHECK ... result=pass`)
+  and loses the decision race to the author through the leader
+  (`decision-write by=witness conflict status=-17`), as check 3a expects.
+
+### Failed and why (continued)
+- `make -j4` built relations g1 and g2 at once in the same work directory;
+  one link read half-written objects. The build now takes a lock.
+- **A relations generation started by the leader stops at once.** In the
+  lead scenario graph, now the leader, accepts relations generation 2 and
+  starts it through the handoff (`SLOT kernel=graph start subject=relations
+  slot=1 gen=2 rc=2`, both processors counted). The new kernel prints only
+  `STOP kernel=relations cpu=-1 partition table of another version`, the
+  kernel layer's check of the boot record and the table, before any Amae
+  code runs. QMP read right after the stop (the probe that became `M0B_ONLY=restart python3 tests/m0b.py`) shows an
+  intact table (magic, spec version 1) and an intact boot
+  record at 0x30020000 (kernel 2, generation 2, reason 2, starter 1, table
+  0x50000000); the identity map the handoff built maps 0x50000000 and its
+  accessed bit is set; processor 1 waits in `kernel_main` with the boot
+  record in `rdi`. The same builder-built image boots cold from the lineage
+  disk with all lines. Graph restarts time through the same handoff without
+  trouble, so the difference is in the kernel layer's start after a
+  previous run of the same partition. Check 7 (lead) therefore fails;
+  request 4 below.
+
 ### Open questions
 - Relief, `slot_stop` and `slot_start` need the handoff's STOP_CPUS and
   START_PARTITION, which Amae code cannot reach (request 1 below). The
   relations kernel never leads by role matching, and only the standby
   relieves a silent leader, so relief by relations is needed only when it is
   the standby; slot requests are forwarded to the leader like the others.
-- m1b's lead and mediation scenarios expect graph-b to take the lead.
+- m1b's lead and mediation scenarios expect kernel 2 to take the lead,
+  which role matching never gives the relations kernel (its 72 ms shell
+  event exceeds the 16 ms leader budget). Those scenarios need a decision:
+  either relations is exempt from leading and the scenarios use graph and
+  time only, or the leader budget is relaxed for it.
 
 ## Requests to Amae
 
-1. **No path from Amae to the handoff.** `pf_machine` answers -38 and the
-   kernel layer has no alias for `kl_ho_stop_cpus` or
-   `kl_ho_start_partition`; `use c function` reaches only `kl_fp_*`.
-   Reproducer: `grep -n amae_c_ runtime/kernel/*.c` at b349af6 lists only
-   the `kl_fp_*` aliases, and `pf_machine` in `runtime/kernel/pf.c` returns
-   -38 for every operation. Needed: an operation (or `amae_c_*` aliases) that calls the
-   accepted handoff blob for STOP_CPUS and START_PARTITION with a request
-   built from the partition table. Work-around if needed: a small C object
-   linked with `use c function` that wraps the two calls, scoped to the
-   relations kernel.
+1. **No path from Amae to the handoff.** `pf_machine` answers -38, and
+   `kl_ho_stop_cpus` and `kl_ho_start_partition` exist in
+   `runtime/kernel/kernel.c` but have no `amae_c_` alias, while `use c
+   function` reaches only `amae_c_NAME` symbols. Reproducer: `grep -n
+   amae_c_ runtime/kernel/*.c` at b349af6 lists only the `kl_fp_*` aliases
+   of `fp.c`. Needed: aliases (or a `pf_machine` operation) for STOP_CPUS and
+   START_PARTITION with a request built from the partition table, so a
+   relations kernel that is the standby can relieve a silent leader.
+   Work-around if needed: a small C object linked through `use c function`
+   that wraps the two calls, scoped to the relations kernel.
 2. **The liveness stamp is keyed on the soul name `heartbeat`,** while
    kernel.md 6.10 names the duty `heart`. Reproducer: rename the soul to
    `heart`; the beat word stops and the peers print SILENT. Needed: one name
@@ -91,3 +124,12 @@
    request's second argument and bytes in the debt. Work-around: the
    relations host keeps its own request table, makes the answer events
    itself and clears the request count before calling `wasm_next_event`.
+4. **The kernel layer refuses a restart by the leader.** Reproducer: on
+   this repository, on the stand, `M0B_ONLY=restart python3 tests/m0b.py`
+   (the lead fixture until graph starts relations generation 2, then QMP
+   dumps); COM3 of `build/m1a-run/m0b-restart` ends in
+   `STOP kernel=relations cpu=-1 partition table of another version` while
+   the table and the boot record read back intact. Needed: the setup check
+   to print which comparison failed (the address, the magic or the version
+   it read), so the cause can be found; and then a start that works after a
+   previous run in the same partition.
