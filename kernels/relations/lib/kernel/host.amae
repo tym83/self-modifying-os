@@ -242,6 +242,7 @@ ritual host_open self_id
     durable module = bytes size
     copy size from store at (base - note "IMAGES_BASE") to module at 0
     durable m = {}
+    durable began = now
     endure
         perform wasm_load with module, 0 into m
     when it hurts as pain
@@ -256,6 +257,7 @@ ritual host_open self_id
         say "PROTOCOL kernel=relations load failed: " + m["error"]
         give back s
     end
+    say "PROTOCOL kernel=relations loaded bytes=" + size + " in " + whole of (now - began) + " s"
     durable inst = []
     perform wasm_instance with m, note "PROTOCOL_PAGES" into inst
     s["m"] = m

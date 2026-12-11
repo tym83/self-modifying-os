@@ -304,7 +304,12 @@ ritual handle s, lh, payload, tk
     perform kernel_name with s into who
     note ("recv " + s) = note ("recv " + s) + 1
     if lk == note "LETTER_KIND_PROTOCOL" or type == note "TYPE_MACHINE_REQ" or type == note "TYPE_MACHINE_ANS"
+        # at most 256 wait for the host; a module that is still loading
+        # loses the oldest protocol letters, as a full ring would
         durable up = note "upward"
+        if length of up >= 256
+            remove 1 from up
+        end
         put [s, lk, type, payload] into up
         note "upward" = up
         give back 1

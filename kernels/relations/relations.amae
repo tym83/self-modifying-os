@@ -69,7 +69,6 @@ end
 soul heartbeat
     perform load_layout
     meet courier
-    meet host
     durable crc = bytes 0
     perform crc_table into crc
     durable gen = 0
@@ -97,6 +96,8 @@ soul heartbeat
     note "hears" = 4
     note "upward" = []
     note "deaf" = 0
+    note "host wants" = 0
+    note "asm" = []
     perform ring_open with 0
     perform ring_open with 1
     durable second = 0
@@ -136,30 +137,78 @@ ritual host_exchange tick, quiet
     durable msg = []
     while letters from host > 0
         receive from host into msg
-        if msg[1] == "out"
-            durable i = 1
-            while i <= length of msg[2]
-                durable l = msg[2][i]
-                perform queue with l[1], l[2], l[3], l[4]
-                i = i + 1
+        if msg[1] == "o"
+            note "asm" = [msg[2], msg[3], msg[4], msg[5], msg[6]]
+        end
+        if msg[1] == "c"
+            durable pc = note "asm"
+            durable whole_ = bytes 0
+            perform joined with pc[5], msg[2] into whole_
+            pc[5] = whole_
+            note "asm" = pc
+        end
+        if msg[1] == "o" or msg[1] == "c"
+            durable l = note "asm"
+            if length of l[5] == l[4]
+                perform queue with l[1], l[2], l[3], l[5]
+                note "asm" = []
             end
         end
         if msg[1] == "deaf"
             note "deaf" = msg[2]
         end
+        if msg[1] == "want"
+            note "host wants" = 1
+        end
     end
-    if quiet
+    # the host asks for one batch at a time, so its mailbox never fills
+    # while it loads the module or runs a long step
+    if quiet or note "host wants" == 0
         give back 0
     end
+    note "host wants" = 0
     durable up = note "upward"
-    note "upward" = []
     durable j = 1
-    while j <= length of up
-        send host ["letter", up[j][1], up[j][2], up[j][3], up[j][4]]
+    while j <= length of up and j <= 8
+        durable r = up[j]
+        durable n = length of r[4]
+        durable head_ = 2048
+        if n < head_
+            head_ = n
+        end
+        durable c = bytes head_
+        copy head_ from r[4] at 0 to c at 0
+        send host ["l", r[1], r[2], r[3], n, c]
+        durable at = head_
+        while at < n
+            durable k = n - at
+            if k > 2048
+                k = 2048
+            end
+            durable c2 = bytes k
+            copy k from r[4] at at to c2 at 0
+            send host ["c", c2]
+            at = at + k
+        end
         j = j + 1
     end
+    while j > 1
+        remove 1 from up
+        j = j - 1
+    end
+    note "upward" = up
     perform hears_now with tick into j
     send host ["tick", tick, j]
+end
+
+# Two pieces of a letter that crossed between the worlds as one.
+ritual joined a, b
+    durable a = a
+    durable b = b
+    durable out = bytes (length of a + length of b)
+    copy (length of a) from a at 0 to out at 0
+    copy (length of b) from b at 0 to out at (length of a)
+    give back out
 end
 
 # Every tick: each ring in, each ring out.
@@ -255,35 +304,76 @@ ritual heartbeat_step crc, tick, gen, status
     say "STAT kernel=relations t=" + t + " recv_time=" + note "recv 0" + " sent_time=" + note "sent 0" + " stream_time=" + note "stream 0" + " seq_time=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 0 to 2 consumer") + " recv_graph=" + note "recv 1" + " sent_graph=" + note "sent 1" + " seq_graph=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 1 to 2 consumer") + " full_time=" + note "full 0" + " full_graph=" + note "full 1"
 end
 
-# The protocol module and the machinery under it (lib/kernel/host.amae).
-soul host
+# The protocol module and the machinery under it (lib/kernel/host.amae), on
+# processor 1: a statement of the interpreter copies the module's memory, and
+# in the world of processor 0 that would hold up the heartbeat's rounds.
+soul host is on cpu 1
     perform load_layout
-    meet heartbeat
     durable st = {}
     perform host_open with 2 into st
     durable msg = []
     durable deaf = 0
     durable ran = 0
+    durable asked = 0
+    durable cur = [0, 0, 0, -1, bytes 0]
     while 1
         ran = st["steps"]
         perform host_turn with st, 200000 into st
-        if length of st["out"] > 0
-            send heartbeat ["out", st["out"]]
-            st["out"] = []
+        # letters for the rings, in pieces a letter between worlds can carry
+        durable i = 1
+        while i <= length of st["out"]
+            durable r = st["out"][i]
+            durable n = length of r[4]
+            durable head_ = 2048
+            if n < head_
+                head_ = n
+            end
+            durable c = bytes head_
+            copy head_ from r[4] at 0 to c at 0
+            send heartbeat ["o", r[1], r[2], r[3], n, c]
+            durable at = head_
+            while at < n
+                durable k = n - at
+                if k > 2048
+                    k = 2048
+                end
+                durable c2 = bytes k
+                copy k from r[4] at at to c2 at 0
+                send heartbeat ["c", c2]
+                at = at + k
+            end
+            i = i + 1
         end
+        st["out"] = []
         if st["deaf"] != deaf
             deaf = st["deaf"]
             send heartbeat ["deaf", deaf]
         end
+        if asked == 0
+            send heartbeat ["want"]
+            asked = 1
+        end
         if st["steps"] == ran or letters from heartbeat > 0
+            # one batch: letters in pieces, then the tick
             receive from heartbeat into msg
-            if msg[1] == "tick"
-                st["hears"] = msg[3]
-                perform host_poll with st, msg[2] into st
+            while msg[1] != "tick"
+                if msg[1] == "l"
+                    cur = [msg[2], msg[3], msg[4], msg[5], msg[6]]
+                end
+                if msg[1] == "c"
+                    durable b = []
+                    perform joined with cur[5], msg[2] into b
+                    cur[5] = b
+                end
+                if (msg[1] == "l" or msg[1] == "c") and length of cur[5] == cur[4]
+                    perform host_letter with st, cur[1], cur[2], cur[3], cur[5] into st
+                    cur = [0, 0, 0, -1, bytes 0]
+                end
+                receive from heartbeat into msg
             end
-            if msg[1] == "letter"
-                perform host_letter with st, msg[2], msg[3], msg[4], msg[5] into st
-            end
+            asked = 0
+            st["hears"] = msg[3]
+            perform host_poll with st, msg[2] into st
         end
     end
 end
