@@ -1,0 +1,739 @@
+# lib/kernel/host.amae of the relations kernel: the protocol module and the
+# machinery under it (shared/spec.md sections 6, 10 and 11; Amae
+# docs/design/kernel.md 6.8). The module is the WebAssembly image the
+# partition table lists as IMAGE_PROTOCOL; lib/wasm.amae runs it, one event
+# per amae_step, with fuel per pass, so the rings and the heartbeat are
+# served between passes. The machinery is the requesting side of
+# shared/machine/machinery.h: the relations kernel never owns the lineage
+# disk (by role matching it never leads), so every lineage and slot request
+# goes to the leader as a TYPE_MACHINE_REQ letter, and BUILD and CHECK
+# records are completed first through this kernel's own build mailbox.
+#
+#   perform host_open with id into st           the module, started; st["on"] 0 without one
+#   perform host_turn with st, fuel into st     at most one event, then the letters out
+#   perform host_letter with st, from, lk, type, payload into st
+#   perform host_poll with st, tk into st      the machinery, once a timer tick
+#
+# The state is a map: "m" the loaded module, "inst" its instance, "debt" the
+# host's debt in lib/wasm.amae's layout, "answers" answers to deliver,
+# "incoming" letters the debt has no room for, "requests" this kernel's
+# machine requests, "out" letters for the rings ([to, kind, type, payload]),
+# "deaf" 1 while the leader answers nothing (the deaf rule), and the
+# event being run, "ev", while a step lasts across passes.
+#
+# lib/wasm.amae answers every request at once with -38 (it has no lineage
+# store) and keeps no request's bytes or second argument in the debt, so
+# this file keeps its own request table and makes the answer events itself;
+# docs/briefs/m0b-log.md records the request to Amae.
+
+learn "wasm.amae"
+
+# Printable ASCII from 32 to 126, for text written into bytes and back.
+ritual ascii
+    give back " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+end
+
+# The bytes of a text of printable ASCII.
+ritual text_bytes s
+    durable s = s
+    durable a = ""
+    perform ascii into a
+    durable b = bytes (length of s)
+    durable i = 1
+    while i <= length of s
+        durable j = 1
+        while j <= length of a and a[j] != s[i]
+            j = j + 1
+        end
+        put byte (j + 31) at (i - 1) in b
+        i = i + 1
+    end
+    give back b
+end
+
+# n bytes of b from `at` as text; what is not printable shows as a dot.
+ritual bytes_text b, origin, n
+    durable b = b
+    durable origin = origin
+    durable n = n
+    durable a = ""
+    perform ascii into a
+    durable out = ""
+    durable i = 0
+    while i < n
+        durable c = byte (origin + i) of b
+        if c >= 32 and c <= 126
+            out = out + a[c - 31]
+        else
+            out = out + "."
+        end
+        i = i + 1
+    end
+    give back out
+end
+
+# A string for wasm_event_start: u32 length and the bytes, unpadded (the
+# ritual pads them in the event).
+ritual put_string strings, s
+    durable strings = strings
+    durable s = s
+    durable b = bytes 0
+    perform text_bytes with s into b
+    durable n = length of b
+    durable out = bytes (length of strings + 4 + n)
+    copy (length of strings) from strings at 0 to out at 0
+    put u32 n at (length of strings) in out
+    copy n from b at 0 to out at (length of strings + 4)
+    give back out
+end
+
+# The event clock in nanoseconds, never behind the debt's.
+ritual host_clock debt
+    durable t = whole of (now * 1000000000.0)
+    if t ult u64 0 of debt
+        t = u64 0 of debt
+    end
+    give back t
+end
+
+ritual host_export m, hexname
+    give back m["exports"]["x" + hexname][2]
+end
+
+ritual has_disk
+    durable t = region "partition table"
+    durable i = 0
+    while i < byte (note "SO_PTABLE_NDEVICE") of t
+        if u32 (note "SO_PTABLE_DEVICES" + i * note "SIZEOF_SO_DEVICE" + note "SO_DEVICE_TYPE") of t == note "DEV_VIRTIO_BLK"
+            give back 1
+        end
+        i = i + 1
+    end
+    give back 0
+end
+
+ritual leader
+    give back byte (note "SO_PTABLE_LEADER") of region "partition table"
+end
+
+# Calls function f with `args` and answers its imports until it returns,
+# traps or runs out of `fuel`: [state, status, result]. Status 1 done,
+# 3 trapped, 4 a fault of the interpreter, 5 out of fuel; the call goes on
+# with host_resume. Every import is carried out here.
+ritual host_call st, f, args, fuel
+    durable s = st
+    durable f = f
+    durable args = args
+    durable fuel = fuel
+    durable m = s["m"]
+    durable inst = s["inst"]
+    perform wasm_invoke with m, inst, f, args into inst
+    s["inst"] = inst
+    durable r = []
+    perform host_resume with s, fuel into r
+    give back r
+end
+
+ritual host_resume st, fuel
+    durable s = st
+    durable fuel = fuel
+    durable m = s["m"]
+    durable inst = s["inst"]
+    durable status = 5
+    durable op = 0
+    durable a = []
+    durable r = []
+    durable left = fuel
+    durable v = 0
+    while 1
+        perform wasm_run with m, inst, left into inst
+        perform wasm_fuel with inst into left
+        perform wasm_status with inst into status
+        if status != 2
+            s["inst"] = inst
+            v = 0
+            if status == 1
+                perform wasm_result with inst into v
+            end
+            give back [s, status, low 32 of v]
+        end
+        perform wasm_import_op with m, u32 20 of inst[6] into op
+        perform wasm_import_args with m, inst into a
+        perform host_import with s, inst[1], op, a into r
+        s = r[1]
+        perform wasm_import_return with m, inst, low 32 of r[2] into inst
+        if left <= 0
+            s["inst"] = inst
+            give back [s, 5, 0]
+        end
+    end
+end
+
+# One import call: [state, result].
+ritual host_import st, mem, op, args
+    durable s = st
+    durable op = op
+    durable a = args
+    durable r = []
+    if op == 6
+        if a[1] >= 1 and a[1] <= 3 and a[2] + a[3] <= length of mem
+            durable txt = ""
+            perform bytes_text with mem, a[2], a[3] into txt
+            durable verb = "says"
+            if a[1] == 2
+                verb = "complains"
+            end
+            if a[1] == 3
+                verb = "logs"
+            end
+            say "PROTOCOL kernel=relations " + verb + " " + txt
+        end
+        give back [s, 0]
+    end
+    perform wasm_host_import with s["debt"], mem, op, a, 0 into r
+    s["debt"] = r[2]
+    if op >= 2 and op <= 5 and r[1] == 0
+        # the request as the machinery needs it: id, op, arguments, bytes
+        durable q = {"id": a[1], "op": op, "arg": 0, "arg2": 0, "bytes": bytes 0, "state": "new", "sent_at": 0, "to": -1, "mail": 0}
+        if op == 2 or op == 4
+            q["arg"] = a[2]
+        end
+        if op == 5
+            q["arg"] = a[2]
+            q["arg2"] = a[3]
+        end
+        if op == 3
+            durable rec = bytes a[3]
+            copy a[3] from mem at a[2] to rec at 0
+            q["bytes"] = rec
+        end
+        durable reqs = s["requests"]
+        put q into reqs
+        s["requests"] = reqs
+    end
+    give back [s, r[1]]
+end
+
+# Finds the protocol image and starts the module: the state, "on" 1 when
+# it runs.
+ritual host_open self_id
+    durable me_ = self_id
+    durable s = {"on": 0, "answers": [], "incoming": [], "requests": [], "out": [], "deaf": 0, "since": 0, "fwd_leader": -1, "mail_next": 0, "ev": bytes 0, "steps": 0, "hears": 1 shl self_id}
+    durable t = region "partition table"
+    durable base = -1
+    durable size = 0
+    durable i = 0
+    while i < byte (note "SO_PTABLE_NIMAGE") of t
+        durable im = note "SO_PTABLE_IMAGES" + i * note "SIZEOF_SO_IMAGE"
+        if byte (im + note "SO_IMAGE_KERNEL") of t == note "IMAGE_PROTOCOL"
+            base = u64 (im + note "SO_IMAGE_BASE") of t
+            size = u64 (im + note "SO_IMAGE_SIZE") of t
+        end
+        i = i + 1
+    end
+    durable disk = 0
+    perform has_disk into disk
+    s["disk"] = disk
+    if base < 0 or disk == 0
+        say "PROTOCOL kernel=relations none: no protocol image or no lineage disk"
+        give back s
+    end
+    durable store = region "image store"
+    durable module = bytes size
+    copy size from store at (base - note "IMAGES_BASE") to module at 0
+    durable m = {}
+    endure
+        perform wasm_load with module, 0 into m
+    when it hurts as pain
+        m = {"error": "malformed module: " + pain}
+    end
+    if m["error"] == ""
+        durable problem = ""
+        perform wasm_amae_interface with m into problem
+        m["error"] = problem
+    end
+    if m["error"] != ""
+        say "PROTOCOL kernel=relations load failed: " + m["error"]
+        give back s
+    end
+    durable inst = []
+    perform wasm_instance with m, note "PROTOCOL_PAGES" into inst
+    s["m"] = m
+    s["inst"] = inst
+    durable d = bytes 131816
+    put u32 (1 shl me_) at 164 in d
+    s["debt"] = d
+    durable f = 0
+    durable r = []
+    perform host_export with m, "616d61655f696e6974" into f
+    perform host_call with s, f, [], 1000000000 into r
+    s = r[1]
+    if r[2] != 1 or r[3] != 0
+        say "PROTOCOL kernel=relations init failed status=" + r[2] + " result=" + r[3]
+        give back s
+    end
+    durable strings = bytes 4
+    put u32 2 at 0 in strings
+    perform put_string with strings, "protocol" into strings
+    perform put_string with strings, "" + me_ into strings
+    durable env = bytes 4
+    put u32 3 at 0 in env
+    perform put_string with env, "AMAE_CLOCK" into env
+    perform put_string with env, "monotonic" into env
+    perform put_string with env, "AMAE_FATE" into env
+    perform put_string with env, "test" into env
+    perform put_string with env, "AMAE_DETERMINISTIC" into env
+    perform put_string with env, "1" into env
+    durable all = bytes (length of strings + length of env)
+    copy (length of strings) from strings at 0 to all at 0
+    copy (length of env) from env at 0 to all at (length of strings)
+    durable clock = 0
+    perform host_clock with s["debt"] into clock
+    durable e = bytes 0
+    perform wasm_event_start with clock, all, [note "AMAE_INTERFACE_VERSION", 0, note "AMAE_DEFAULT_BUDGET", note "PROTOCOL_PAGES", note "AMAE_ABSENCE_NS", 6168325, 0] into e
+    s["ev"] = e
+    s["on"] = 1
+    perform host_step with s, 1000000000 into s
+    if s["on"] == 1
+        say "PROTOCOL kernel=relations start rc=0 bytes=" + size
+    end
+    give back s
+end
+
+# Delivers s["ev"]: amae_alloc, the bytes into memory, amae_step, then the
+# debt settled. Runs to the end of the step (the fuel only meters it here).
+ritual host_step st, fuel
+    durable s = st
+    durable fuel = fuel
+    durable e = s["ev"]
+    durable f = 0
+    durable r = []
+    perform host_export with s["m"], "616d61655f616c6c6f63" into f
+    perform host_call with s, f, [length of e], fuel into r
+    s = r[1]
+    if r[2] != 1
+        say "PROTOCOL kernel=relations error status=" + r[2] + " in amae_alloc"
+        s["on"] = 0
+        give back s
+    end
+    durable ptr = r[3]
+    durable inst = s["inst"]
+    if ptr + length of e > length of inst[1]
+        say "PROTOCOL kernel=relations error amae_alloc gave " + ptr
+        s["on"] = 0
+        give back s
+    end
+    durable mem = inst[1]
+    copy (length of e) from e at 0 to mem at ptr
+    perform wasm_memory_set with inst, mem into inst
+    mem = bytes 0
+    s["inst"] = inst
+    if u32 0 of e == 3
+        durable d = s["debt"]
+        put u32 0 at 160 in d
+        s["debt"] = d
+    end
+    perform host_export with s["m"], "616d61655f73746570" into f
+    perform host_call with s, f, [ptr, length of e], fuel into r
+    s = r[1]
+    while r[2] == 5
+        perform host_resume with s, fuel into r
+        s = r[1]
+    end
+    durable result = r[3]
+    if r[2] != 1
+        say "PROTOCOL kernel=relations error status=" + r[2] + " trap=" + s["inst"][9]
+        s["on"] = 0
+        give back s
+    end
+    s["steps"] = s["steps"] + 1
+    if result >= 2 and result < 256
+        say "PROTOCOL kernel=relations error result=" + result
+        s["on"] = 0
+        give back s
+    end
+    if result >= 256
+        say "PROTOCOL kernel=relations exit=" + (result - 256)
+        s["on"] = 0
+    end
+    durable d2 = bytes 0
+    perform wasm_settle with s["debt"], e, result into d2
+    s["debt"] = d2
+    perform host_outgoing with s into s
+    give back s
+end
+
+# The module's letters leave the debt for the rings.
+ritual host_outgoing st
+    durable s = st
+    durable d = s["debt"]
+    durable out = s["out"]
+    durable k = 0
+    while k < u32 148 of d
+        durable n = u32 (66096 + k * 4108) of d
+        durable p = bytes n
+        copy n from d at (66100 + k * 4108) to p at 0
+        durable peer = u32 (66088 + k * 4108) of d
+        if peer <= 2 and peer != 2
+            put [peer, note "LETTER_KIND_PROTOCOL", 0, p] into out
+        end
+        k = k + 1
+    end
+    put u32 0 at 148 in d
+    s["debt"] = d
+    s["out"] = out
+    give back s
+end
+
+# The next event: answers first (this file makes them), then what
+# wasm_next_event owes in the contract's order, with requests left out.
+# Gives back [kind, event].
+ritual host_next st
+    durable s = st
+    durable clock = 0
+    perform host_clock with s["debt"] into clock
+    durable ans = s["answers"]
+    if length of ans > 0
+        durable n = length of ans[1][2]
+        durable e = bytes (24 + n + (4 - n % 4) % 4)
+        put u32 (note "EVENT_ANSWER") at 0 in e
+        put u64 clock at 8 in e
+        put u32 ans[1][1] at 16 in e
+        put u32 n at 20 in e
+        copy n from ans[1][2] at 0 to e at 24
+        give back [5, e]
+    end
+    durable d = s["debt"]
+    put u32 0 at 140 in d
+    durable r = []
+    perform wasm_next_event with d, s["hears"], clock into r
+    give back [r[1], r[2]]
+end
+
+# Runs one event if one is due: the state.
+ritual host_turn st, fuel
+    durable s = st
+    durable fuel = fuel
+    if s["on"] != 1
+        give back s
+    end
+    # letters that had no room in the debt
+    durable d = s["debt"]
+    durable inc = s["incoming"]
+    while length of inc > 0 and u32 144 of d < 16
+        durable k = u32 144 of d
+        durable p = inc[1][2]
+        put u32 inc[1][1] at (360 + k * 4108) in d
+        put u32 (note "LETTER_KIND_PROTOCOL") at (364 + k * 4108) in d
+        put u32 (length of p) at (368 + k * 4108) in d
+        copy (length of p) from p at 0 to d at (372 + k * 4108)
+        put u32 (k + 1) at 144 in d
+        remove 1 from inc
+    end
+    s["debt"] = d
+    s["incoming"] = inc
+    durable r = []
+    perform host_next with s into r
+    if r[1] == 0
+        give back s
+    end
+    s["ev"] = r[2]
+    if r[1] == 5
+        durable ans = s["answers"]
+        remove 1 from ans
+        s["answers"] = ans
+    end
+    perform host_step with s, fuel into s
+    give back s
+end
+
+# A letter from the rings for the module or the machinery.
+ritual host_letter st, sender, lk, type, payload
+    durable s = st
+    durable sender = sender
+    durable lk = lk
+    durable type = type
+    durable payload = payload
+    if lk == note "LETTER_KIND_PROTOCOL"
+        if s["on"] == 1
+            durable inc = s["incoming"]
+            put [sender, payload] into inc
+            s["incoming"] = inc
+        end
+        give back s
+    end
+    durable hs = note "SIZEOF_SO_MACHINE_HEADER"
+    if length of payload < hs
+        give back s
+    end
+    durable origin = u32 (note "SO_MACHINE_HEADER_ORIGIN") of payload
+    durable id = u32 (note "SO_MACHINE_HEADER_REQUEST") of payload
+    durable op = u32 (note "SO_MACHINE_HEADER_OPERATION") of payload
+    durable n = u32 (note "SO_MACHINE_HEADER_LENGTH") of payload
+    if n != length of payload - hs
+        give back s
+    end
+    if type == note "TYPE_MACHINE_REQ"
+        # this kernel never owns the disk: the owner moved, ask again
+        durable size = 8
+        if op == 3
+            size = 40
+        end
+        if op == 2 or op >= 6
+            size = 4
+        end
+        durable a = bytes (hs + size)
+        copy hs from payload at 0 to a at 0
+        put u32 size at note "SO_MACHINE_HEADER_LENGTH" in a
+        put u32 (0 - note "LINEAGE_EIO") at hs in a
+        durable out = s["out"]
+        if origin <= 1
+            put [origin, note "LETTER_KIND_SYSTEM", note "TYPE_MACHINE_ANS", a] into out
+        end
+        s["out"] = out
+        give back s
+    end
+    if type == note "TYPE_MACHINE_ANS" and origin == 2
+        s["since"] = 0
+        s["deaf"] = 0
+        durable reqs = s["requests"]
+        durable i = 1
+        while i <= length of reqs
+            if reqs[i]["id"] == id and reqs[i]["state"] == "forwarded"
+                durable b = bytes n
+                copy n from payload at hs to b at 0
+                durable ans = s["answers"]
+                put [id, b] into ans
+                s["answers"] = ans
+                remove i from reqs
+                s["requests"] = reqs
+                give back s
+            end
+            i = i + 1
+        end
+    end
+    give back s
+end
+
+# The answer of a request that cannot be carried out.
+ritual host_fail st, i, status
+    durable s = st
+    durable i = i
+    durable status = status
+    durable reqs = s["requests"]
+    durable op = reqs[i]["op"]
+    durable size = 4
+    if op == 3
+        size = 40
+    end
+    if op == 4 or op == 5
+        size = 8
+    end
+    durable b = bytes size
+    put u32 status at 0 in b
+    durable ans = s["answers"]
+    put [reqs[i]["id"], b] into ans
+    s["answers"] = ans
+    remove i from reqs
+    s["requests"] = reqs
+    give back s
+end
+
+# A BUILD or CHECK record goes to this kernel's build mailbox first.
+ritual mail_start st, i
+    durable s = st
+    durable i = i
+    durable reqs = s["requests"]
+    durable rec = reqs[i]["bytes"]
+    durable mb = region "build mailbox"
+    durable fo = 0
+    durable z = 0
+    while z < 32
+        put byte 0 at (note "SO_BUILD_MAILBOX_BASE_HASH" + z) in mb
+        put byte 0 at (note "SO_BUILD_MAILBOX_SOURCE_HASH" + z) in mb
+        put byte 0 at (note "SO_BUILD_MAILBOX_IMAGE_HASH" + z) in mb
+        z = z + 1
+    end
+    fill mb at note "SO_BUILD_MAILBOX_PATCH" with 0 for 64
+    put u32 (u32 (note "SO_LINEAGE_RECORD_KERNEL") of rec) at note "SO_BUILD_MAILBOX_TARGET" in mb
+    put u32 (u32 (note "SO_LINEAGE_RECORD_GENERATION") of rec) at note "SO_BUILD_MAILBOX_GENERATION" in mb
+    put u32 (u32 (note "SO_LINEAGE_RECORD_TASK_CLASS") of rec) at note "SO_BUILD_MAILBOX_TASK_CLASS" in mb
+    durable op = note "BUILD_OP_CHECK"
+    if u32 (note "SO_LINEAGE_RECORD_KIND") of rec == note "LIN_BUILD"
+        op = note "BUILD_OP_BUILD"
+        if u32 (note "SO_LINEAGE_RECORD_DECISION") of rec == note "ROLE_AUTHOR"
+            copy 32 from rec at note "SO_LINEAGE_RECORD_SOURCE_HASH" to mb at note "SO_BUILD_MAILBOX_BASE_HASH"
+            durable pl = u32 (note "SO_LINEAGE_RECORD_REASON_LENGTH") of rec
+            if pl > 63
+                pl = 63
+            end
+            copy pl from rec at note "SO_LINEAGE_RECORD_REASON" to mb at note "SO_BUILD_MAILBOX_PATCH"
+        else
+            copy 32 from rec at note "SO_LINEAGE_RECORD_SOURCE_HASH" to mb at note "SO_BUILD_MAILBOX_SOURCE_HASH"
+        end
+    else
+        copy 32 from rec at note "SO_LINEAGE_RECORD_SOURCE_HASH" to mb at note "SO_BUILD_MAILBOX_SOURCE_HASH"
+        copy 32 from rec at note "SO_LINEAGE_RECORD_IMAGE_HASH" to mb at note "SO_BUILD_MAILBOX_IMAGE_HASH"
+    end
+    put u32 (note "BUILD_MAGIC_LO") at note "SO_BUILD_MAILBOX_MAGIC" in mb
+    put u32 (note "BUILD_MAGIC_HI") at (note "SO_BUILD_MAILBOX_MAGIC" + 4) in mb
+    put u32 op at note "SO_BUILD_MAILBOX_OPERATION" in mb
+    put u32 2 at note "SO_BUILD_MAILBOX_KERNEL" in mb
+    s["mail_next"] = s["mail_next"] + 1
+    durable id = s["mail_next"] + 2 * 268435456
+    release u32 id at note "SO_BUILD_MAILBOX_REQUEST" in mb
+    reqs[i]["mail"] = id
+    reqs[i]["state"] = "mail"
+    s["requests"] = reqs
+    durable subj = ""
+    perform kernel_name with u32 (note "SO_LINEAGE_RECORD_KERNEL") of rec into subj
+    say "BUILD kernel=relations request=" + id + " op=" + op + " subject=" + subj
+    give back s
+end
+
+ritual mail_finish st, i
+    durable s = st
+    durable i = i
+    durable reqs = s["requests"]
+    durable mb = region "build mailbox"
+    if acquire u32 (note "SO_BUILD_MAILBOX_DONE") of mb != reqs[i]["mail"]
+        give back s
+    end
+    durable rec = reqs[i]["bytes"]
+    durable status = u32 (note "SO_BUILD_MAILBOX_STATUS") of mb
+    if u32 (note "SO_LINEAGE_RECORD_KIND") of rec == note "LIN_BUILD"
+        if status != 0
+            say "BUILD kernel=relations request=" + reqs[i]["mail"] + " failed status=" + status
+            perform host_fail with s, i, 0 - note "LINEAGE_EIO" into s
+            give back s
+        end
+        copy 32 from mb at note "SO_BUILD_MAILBOX_SOURCE_HASH" to rec at note "SO_LINEAGE_RECORD_SOURCE_HASH"
+        copy 32 from mb at note "SO_BUILD_MAILBOX_IMAGE_HASH" to rec at note "SO_LINEAGE_RECORD_IMAGE_HASH"
+        copy 32 from mb at note "SO_BUILD_MAILBOX_TOOL_HASH" to rec at note "SO_LINEAGE_RECORD_TOOL_HASH"
+        put u32 (u32 (note "SO_BUILD_MAILBOX_IMAGE_SIZE") of mb) at note "SO_LINEAGE_RECORD_IMAGE_SIZE" in rec
+        durable role = "witness"
+        if u32 (note "SO_LINEAGE_RECORD_DECISION") of rec == note "ROLE_AUTHOR"
+            role = "author"
+        end
+        durable h = bytes 8
+        copy 8 from rec at note "SO_LINEAGE_RECORD_IMAGE_HASH" to h at 0
+        say "BUILD kernel=relations request=" + reqs[i]["mail"] + " role=" + role + " image=" + h + " size=" + (u32 (note "SO_LINEAGE_RECORD_IMAGE_SIZE") of rec)
+    else
+        durable verdict = note "CHECK_REJECT"
+        if status == 0
+            verdict = note "CHECK_PASS"
+        end
+        put u32 verdict at note "SO_LINEAGE_RECORD_DECISION" in rec
+        durable n = u32 (note "SO_BUILD_MAILBOX_REASON_LENGTH") of mb
+        if n > 256
+            n = 256
+        end
+        copy n from mb at note "SO_BUILD_MAILBOX_REASON" to rec at note "SO_LINEAGE_RECORD_REASON"
+        put u32 n at note "SO_LINEAGE_RECORD_REASON_LENGTH" in rec
+        copy 32 from mb at note "SO_BUILD_MAILBOX_TOOL_HASH" to rec at note "SO_LINEAGE_RECORD_TOOL_HASH"
+        durable res = "reject"
+        if status == 0
+            res = "pass"
+        end
+        say "CHECK kernel=relations request=" + reqs[i]["mail"] + " result=" + res
+    end
+    reqs[i]["bytes"] = rec
+    reqs[i]["state"] = "ready"
+    s["requests"] = reqs
+    give back s
+end
+
+# The machinery, once a timer tick `tk`: new requests, the mailbox, the
+# forwarded requests the leader owes (given up after MACH_FORWARD_TICKS),
+# and the deaf rule (MACH_DEAF_TICKS without an answer).
+ritual host_poll st, tk
+    durable s = st
+    durable tk = tk
+    durable hz = note "TICK_HZ"
+    durable lead = 0
+    perform leader into lead
+    if lead != s["fwd_leader"]
+        s["fwd_leader"] = lead
+        s["since"] = 0
+        s["deaf"] = 0
+    end
+    if s["since"] > 0 and s["deaf"] == 0 and tk - s["since"] > 120 * hz
+        s["deaf"] = 1
+        durable ln = ""
+        perform kernel_name with lead into ln
+        say "MACHINE kernel=relations leader=" + ln + " deaf: no answer for " + ((tk - s["since"]) / hz) + " s"
+    end
+    durable i = 1
+    while i <= length of s["requests"]
+        durable reqs = s["requests"]
+        durable q = reqs[i]
+        durable gone = 0
+        if q["state"] == "new"
+            if s["disk"] == 0
+                perform host_fail with s, i, -38 into s
+                gone = 1
+            else
+                durable kind_ = 0
+                if q["op"] == 3 and length of q["bytes"] == note "LINEAGE_RECORD_SIZE"
+                    kind_ = u32 (note "SO_LINEAGE_RECORD_KIND") of q["bytes"]
+                end
+                if kind_ == note "LIN_BUILD" or kind_ == note "LIN_CHECK"
+                    perform mail_start with s, i into s
+                else
+                    reqs[i]["state"] = "ready"
+                    s["requests"] = reqs
+                end
+            end
+        end
+        if gone == 0
+            reqs = s["requests"]
+            q = reqs[i]
+            if q["state"] == "mail"
+                perform mail_finish with s, i into s
+            end
+            reqs = s["requests"]
+            q = reqs[i]
+            if q["state"] == "forwarded" and q["to"] != lead
+                reqs[i]["state"] = "ready"
+                s["requests"] = reqs
+            end
+            if q["state"] == "forwarded" and tk - q["sent_at"] > 300 * hz
+                durable ln2 = ""
+                perform kernel_name with q["to"] into ln2
+                say "MACHINE kernel=relations request " + q["id"] + " op=" + q["op"] + " to " + ln2 + " unanswered for 300 s: given up"
+                perform host_fail with s, i, 0 - note "LINEAGE_EIO" into s
+                gone = 1
+            end
+        end
+        if gone == 0
+            reqs = s["requests"]
+            q = reqs[i]
+            if q["state"] == "ready" and lead != 2
+                durable hs = note "SIZEOF_SO_MACHINE_HEADER"
+                durable n = length of q["bytes"]
+                durable p = bytes (hs + n)
+                put u32 2 at note "SO_MACHINE_HEADER_ORIGIN" in p
+                put u32 q["id"] at note "SO_MACHINE_HEADER_REQUEST" in p
+                put u32 q["op"] at note "SO_MACHINE_HEADER_OPERATION" in p
+                put u32 q["arg"] at note "SO_MACHINE_HEADER_ARGUMENT" in p
+                put u32 q["arg2"] at note "SO_MACHINE_HEADER_ARGUMENT2" in p
+                put u32 n at note "SO_MACHINE_HEADER_LENGTH" in p
+                if n > 0
+                    copy n from q["bytes"] at 0 to p at hs
+                end
+                durable out = s["out"]
+                put [lead, note "LETTER_KIND_SYSTEM", note "TYPE_MACHINE_REQ", p] into out
+                s["out"] = out
+                reqs[i]["state"] = "forwarded"
+                reqs[i]["to"] = lead
+                reqs[i]["sent_at"] = tk
+                s["requests"] = reqs
+                if s["since"] == 0
+                    s["since"] = tk
+                end
+            end
+            i = i + 1
+        end
+    end
+    give back s
+end

@@ -21,6 +21,8 @@ written by "tym83"
 
 learn "kernel/letters.amae"
 learn "kernel/paging.amae"
+learn "kernel/generation.amae"
+learn "kernel/host.amae"
 
 soul opening is on entry
     perform load_layout
@@ -31,7 +33,8 @@ soul opening is on entry
         goodbye
     end
     durable boot = region "boot record"
-    durable gen = u32 (note "SO_BOOTINFO_GENERATION") of boot
+    durable gen = 0
+    perform image_generation into gen
     durable status = region "status page"
     if u32 0 of status != note "STATUS_MAGIC_LO" or u32 4 of status != note "STATUS_MAGIC_HI"
         fill status at 0 with 0 for note "SIZEOF_SO_STATUS"
@@ -66,9 +69,11 @@ end
 soul heartbeat
     perform load_layout
     meet courier
+    meet host
     durable crc = bytes 0
     perform crc_table into crc
-    durable gen = u32 (note "SO_BOOTINFO_GENERATION") of region "boot record"
+    durable gen = 0
+    perform image_generation into gen
     durable status = region "status page"
     durable hz = note "TICK_HZ"
     durable limit = note "SILENCE_BEATS" * hz
@@ -91,6 +96,7 @@ soul heartbeat
     end
     note "hears" = 4
     note "upward" = []
+    note "deaf" = 0
     perform ring_open with 0
     perform ring_open with 1
     durable second = 0
@@ -100,6 +106,7 @@ soul heartbeat
         durable tick = interrupts "timer"
         durable at_second = tick / hz
         perform serve with crc, tick, gen
+        perform host_exchange with tick, quiet
         if at_second > second
             second = at_second
             while letters from echo > 0
@@ -118,6 +125,41 @@ soul heartbeat
             end
         end
     end
+end
+
+# Every tick: the module host's letters for the rings, and the rings' letters,
+# the tick and who is heard for the host. Nothing goes to the host while
+# processor 1 is silent, so the beat word stops with the heartbeat letters.
+ritual host_exchange tick, quiet
+    durable tick = tick
+    durable quiet = quiet
+    durable msg = []
+    while letters from host > 0
+        receive from host into msg
+        if msg[1] == "out"
+            durable i = 1
+            while i <= length of msg[2]
+                durable l = msg[2][i]
+                perform queue with l[1], l[2], l[3], l[4]
+                i = i + 1
+            end
+        end
+        if msg[1] == "deaf"
+            note "deaf" = msg[2]
+        end
+    end
+    if quiet
+        give back 0
+    end
+    durable up = note "upward"
+    note "upward" = []
+    durable j = 1
+    while j <= length of up
+        send host ["letter", up[j][1], up[j][2], up[j][3], up[j][4]]
+        j = j + 1
+    end
+    perform hears_now with tick into j
+    send host ["tick", tick, j]
 end
 
 # Every tick: each ring in, each ring out.
@@ -152,7 +194,10 @@ ritual hears_now tick
         durable st = 0
         perform partition_state with k into st
         durable alive = tick - note ("letter at " + k) < limit or tick - note ("word at " + k) < limit
-        if st == note "PART_RUNNING" and alive
+        # a leader that answers no forwarded request for long is deaf and
+        # counts as silent (shared/machine/machinery.h, the deaf rule)
+        durable deaf = note "deaf" == 1 and k == byte (note "SO_PTABLE_LEADER") of region "partition table"
+        if st == note "PART_RUNNING" and alive and not deaf
             hears = hears bor (1 shl k)
         end
         k = k + 1
@@ -208,6 +253,39 @@ ritual heartbeat_step crc, tick, gen, status
     durable t = tick / note "TICK_HZ"
     say "HB kernel=relations t=" + t + " beat=" + mine + " hears=" + names
     say "STAT kernel=relations t=" + t + " recv_time=" + note "recv 0" + " sent_time=" + note "sent 0" + " stream_time=" + note "stream 0" + " seq_time=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 0 to 2 consumer") + " recv_graph=" + note "recv 1" + " sent_graph=" + note "sent 1" + " seq_graph=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 1 to 2 consumer") + " full_time=" + note "full 0" + " full_graph=" + note "full 1"
+end
+
+# The protocol module and the machinery under it (lib/kernel/host.amae).
+soul host
+    perform load_layout
+    meet heartbeat
+    durable st = {}
+    perform host_open with 2 into st
+    durable msg = []
+    durable deaf = 0
+    durable ran = 0
+    while 1
+        ran = st["steps"]
+        perform host_turn with st, 200000 into st
+        if length of st["out"] > 0
+            send heartbeat ["out", st["out"]]
+            st["out"] = []
+        end
+        if st["deaf"] != deaf
+            deaf = st["deaf"]
+            send heartbeat ["deaf", deaf]
+        end
+        if st["steps"] == ran or letters from heartbeat > 0
+            receive from heartbeat into msg
+            if msg[1] == "tick"
+                st["hears"] = msg[3]
+                perform host_poll with st, msg[2] into st
+            end
+            if msg[1] == "letter"
+                perform host_letter with st, msg[2], msg[3], msg[4], msg[5] into st
+            end
+        end
+    end
 end
 
 soul courier

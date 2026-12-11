@@ -152,7 +152,13 @@ def scenario_join():
             m0.report("join 6 page tables (ADR-K2)", True, page_tables(m.qmp, text))
         except AssertionError as e:
             m0.report("join 6 page tables (ADR-K2)", False, str(e))
-        bad = [l for l in m.com[3].lines() if re.match(r"^(FAULT|STOP|WEDGE|CORRUPT|SILENT) ", l)]
+        says = [line(m.com[k].wait(rf"^PROTOCOL kernel={n} says STEP fixture=", 120)) for k, n in
+                ((1, "time"), (2, "graph"), (3, "relations"))]
+        started = line(m.com[3].wait(r"^PROTOCOL kernel=relations start rc=0 bytes=\d+", 60))
+        m0.report("join 8 the protocol module starts in all three kernels", all(says) and bool(started),
+                  " | ".join(str(x) for x in says + [started]))
+        bad = [l for l in m.com[3].lines() if re.match(r"^(FAULT|STOP|WEDGE|CORRUPT|SILENT|amae:) ", l)
+               or l.startswith("amae: ") or l.startswith("PROTOCOL kernel=relations error")]
         m0.report("join 7 no fault on COM3", not bad,
                   "; ".join(bad[:3]) or f"{len(m.com[3].lines())} lines in {time.monotonic() - t0:.0f} s")
     finally:
