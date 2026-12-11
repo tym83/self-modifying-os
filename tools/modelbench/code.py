@@ -82,9 +82,67 @@ def show(text, name, kind):
     return text[: r[0]].count("\n") + 1, text[r[0]: r[1]]
 
 
+def lisp_forms(text):
+    """The balanced top-level forms of Lisp text, in order, as strings.
+    Prose between and around them is dropped; strings, ; and #| |# comments
+    and #\\( character literals do not count as parentheses; a form that is
+    not closed at the end of the text (an answer cut off) is dropped."""
+    forms, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "(":
+            start, depth, j = i, 0, i
+            while j < n:
+                d = text[j]
+                if d == ";":
+                    k = text.find("\n", j)
+                    j = n if k < 0 else k
+                    continue
+                if text.startswith("#|", j):
+                    k = text.find("|#", j + 2)
+                    j = n if k < 0 else k + 2
+                    continue
+                if d == "#" and text.startswith("#\\", j):
+                    j += 3
+                    continue
+                if d == '"':
+                    j += 1
+                    while j < n and text[j] != '"':
+                        j += 2 if text[j] == "\\" else 1
+                    j += 1
+                    continue
+                if d == "(":
+                    depth += 1
+                elif d == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= n:
+                break
+            forms.append(text[start:j + 1])
+            i = j + 1
+        elif c == ";":
+            k = text.find("\n", i)
+            i = n if k < 0 else k
+        else:
+            i += 1
+    return forms
+
+
+def lisp_code(text):
+    """The definitions in a model's Lisp text, without the prose around them
+    and without example calls; the text itself when it holds no form."""
+    forms = lisp_forms(text)
+    defs = [f for f in forms if re.match(r"\(\s*(def[a-z-]*|define-[a-z-]+)[\s)]", f, re.I)]
+    out = defs or forms
+    return "\n\n".join(out) + "\n" if out else text
+
+
 def code_block(answer, prefer=()):
     """The code of a model answer: the first fenced block (of a preferred
-    language if there is one), else the whole answer without prose."""
+    language if there is one), else the whole answer without prose. For a
+    Lisp preference a block that holds no Lisp form is passed over."""
     answer = re.sub(r"(?s)<think>.*?</think>", "", answer)
     blocks = []
     for lang, rest, body in re.findall(r"(?s)```([A-Za-z0-9_+-]*)([^\n]*)\n(.*?)(?:```|$)", answer):
@@ -92,6 +150,9 @@ def code_block(answer, prefer=()):
             # code that starts on the fence line itself: ```ritual f x
             body, lang = lang + rest + "\n" + body, ""
         blocks.append((lang, body))
+    if blocks and "lisp" in prefer:
+        with_forms = [(lang, body) for lang, body in blocks if lisp_forms(body)]
+        blocks = with_forms or blocks
     if blocks:
         for lang, body in blocks:
             if lang.lower() in prefer:
@@ -111,6 +172,8 @@ def defined_names(block, kind):
 
 
 def clean_block(block, kind):
+    if kind == "lisp":
+        return lisp_code(block)
     if kind == "c":
         block = re.sub(r"(?m)^\s*#\s*include[^\n]*\n", "", block)
     if kind == "amae":
