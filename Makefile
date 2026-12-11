@@ -77,7 +77,7 @@ $(B)/wasm_cases.h: tools/pack-wasm.py shared/wasm/runner.py shared/wasm/expected
 $(B)/time/wasm_lib.o: TIME_CFLAGS := $(filter-out -mgeneral-regs-only,$(TIME_CFLAGS))
 $(B)/time/machine.o: TIME_CFLAGS += -I$(B)
 MACH_H := shared/machine/machinery.h shared/machine/models.h shared/machine/observe.h shared/machine/protect.h \
-	shared/machine/secrets.h shared/infer/worker.h
+	shared/machine/secrets.h shared/machine/review.h shared/infer/worker.h
 $(B)/time/machine.o: $(B)/models-lock.h $(B)/prompts.h $(MACH_H)
 $(B)/time-wasm3/libm3.a: tools/build-wasm-freestanding.sh tools/restrict-wasm.py kernels/time/wasm-config.h
 	nice sh tools/build-wasm-freestanding.sh
@@ -161,6 +161,8 @@ host-check: $(SPEC_H)
 		-o $(B)/host-check/time tests/amae-host/host-order.c && $(B)/host-check/time
 	gcc -std=c11 -O1 -Wall -Wextra -Werror -DHOST='"../../kernels/graph/wamr/module-host.h"' \
 		-o $(B)/host-check/graph tests/amae-host/host-order.c && $(B)/host-check/graph
+	gcc -std=c11 -O1 -Wall -Wextra -Werror -o $(B)/host-check/review tests/amae-host/review-parse.c && $(B)/host-check/review
+	python3 tests/codemod_test.py
 
 # the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
 ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin

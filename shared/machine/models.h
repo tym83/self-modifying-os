@@ -22,6 +22,7 @@
 #define SELFOS_MACHINE_MODELS_H
 #include "../infer/worker.h"
 #include "prompts.h"
+#include "review.h"
 #include "models-lock.h"
 
 #define MODEL_SCRATCH 0x100000ull /* the handoff's page tables, stacks and boot info */
@@ -95,6 +96,7 @@ struct model_state {
     char arch[1024];         /* the owner's archive text (observe.h) */
     unsigned cons[MODEL_MAX_CAND]; /* the constraint of each candidate */
     char why[96];            /* the witness's own reason to reject */
+    int retried;             /* the review answer was asked for again */
     int condense;            /* the leader condenses the journal */
 };
 static struct model_state ms;
@@ -413,6 +415,7 @@ static void model_begin(struct mach_local *l, int author)
     ms.l = l;
     ms.step = author ? 10 : 100;
     ms.why[0] = 0;
+    ms.retried = 0;
     ms.cand = 0;
     ms.chosen = MODEL_MAX_CAND;
     uint32_t n = r->reason_length < 255 ? r->reason_length : 255;
@@ -751,21 +754,30 @@ static int witness_step(void)
         if (n == MODEL_EABORT) model_stop("ggml stopped");
         if (n < 0) n = 0;
         ms.out[n] = 0;
-        /* a deterministic reading of the answer: REJECT anywhere rejects; the
-           cell is the first approach of the archive the answer names */
-        ms.verdict = mfind(ms.out, "REJECT") || mfind(ms.out, "Reject") || mfind(ms.out, "reject") ? 0 : 1;
-        mach_copy(ms.cell, "unix", 5);
-        const char *best = 0;
-        for (unsigned i = 0; i < SO_CELL_COUNT; i++) {
-            const char *f = mfind(ms.out, so_cells[i]);
-            if (f && (!best || f < best)) { best = f; mach_copy(ms.cell, so_cells[i], mlen(so_cells[i]) + 1); }
+        /* a deterministic reading of the answer (review.h): no verdict in
+           it means one more try with the format restated, then a reject */
+        int v = rv_verdict(ms.out);
+        if (v < 0 && !ms.retried) {
+            ms.retried = 1;
+            mach_print("MODEL kernel=%s review answer has no verdict, asking again\n", mach_kname(MACH_SELF));
+            mcat(ms.user + mlen(ms.user), ms.user + 4 * 4096,
+                 "\nAnswer in exactly two lines: VERDICT: ACCEPT or VERDICT: REJECT, then CELL: and the name of the approach.");
+            ms.step = 103;
+            return 1;
         }
+        ms.verdict = v > 0 ? 1 : 0;
+        if (v < 0) {
+            mcat(ms.why, ms.why + sizeof ms.why, "no verdict in the review answer");
+        }
+        int ci = rv_cell(ms.out, so_cells, SO_CELL_COUNT);
+        if (ci >= 0) mach_copy(ms.cell, so_cells[ci], mlen(so_cells[ci]) + 1);
+        else mach_copy(ms.cell, "none", 5);
         {   /* technique memory: a candidate in a cell the archive already
                holds for this function is a repetition, rejected unless the
                author justified it (design 6.12, mechanism 4) */
             char cells[160];
             arch_cells(cells, sizeof cells);
-            if (ms.verdict && cells[0] && arch_has(cells, ms.cell) && !mfind(ms.user, "JUSTIFY")) {
+            if (ms.verdict && ci >= 0 && cells[0] && arch_has(cells, ms.cell) && !mfind(ms.user, "JUSTIFY")) {
                 ms.verdict = 0;
                 char *w = mcat(ms.why, ms.why + sizeof ms.why, "repeats the archive cell ");
                 mcat(w, ms.why + sizeof ms.why, ms.cell);

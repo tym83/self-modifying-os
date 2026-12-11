@@ -263,7 +263,7 @@ static void arch_absorb(const struct so_lineage_record *r)
     }
     if (r->kind == SO_LIN_PROBATION && r->decision == SO_PROBATION_PASSED) {
         for (unsigned i = 0; i < arch.nr; i++)
-            if (arch.r[i].round == r->round && arch.r[i].fn[0] && arch.r[i].cell[0] && !arch.r[i].accepted) {
+            if (arch.r[i].round == r->round && arch.r[i].fn[0] && arch.r[i].cell[0] && !mach_same(arch.r[i].cell, "none", 5) && !arch.r[i].accepted) {
                 arch.r[i].accepted = 1;
                 unsigned f = 0;
                 while (f < arch.nfn && !mach_same(arch.fn[f].fn, arch.r[i].fn, sizeof arch.fn[f].fn)) f++;
