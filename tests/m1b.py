@@ -49,7 +49,7 @@ class Machine(m1a.Machine):
         args = [sys.executable, os.path.join(ROOT, "tools", "mkdisk.py"), "lineage", self.disk,
                 "--image", "time=" + (time_image or os.path.join(BUILD, "time.elf")),
                 "--image", "graph=" + os.path.join(BUILD, "graph-g1.elf"),
-                "--image", "graphb=" + os.path.join(BUILD, "graphb-g1.elf"),
+                "--image", "graphb=" + os.path.join(BUILD, f"{m0.THIRD_IMAGE}-g1.elf"),
                 "--protocol", PROTOCOL, "--source-hash", m1a.tree_hash()]
         for t in tasks:
             args += ["--task", t]
@@ -138,7 +138,7 @@ def scenario_cycle():
         m.until(passed(m, 3), 3 * 3600, "three probations")
         time.sleep(5)
         greet = {k: m.com[n].find(rf"^GREET kernel={k} gen=2 ") for n, k in ((1, "time"), (2, "graph"),
-                                                                             (3, "graph-b"))}
+                                                                             (3, m0.THIRD))}
         hand = m.said(r"LEAD kernel=(\S+) hands the lead to (\S+)")
         took = [l for n in (1, 2, 3) for l in m.com[n].lines() if "took the lead as planned: disk 0" in l]
     finally:
@@ -158,7 +158,7 @@ def scenario_cycle():
     seen = {k: bool(v) for k, v in greet.items()}
     ok = (problem is None and gens == [2, 2, 2] and len(acc) == 3 and len(ok_pass) == 3 and once and planned
           and lead_first and lead_rebuilt and all(seen.values()) and len(took) == len(planned))
-    m0.report("12 full cycle: time, graph and graph-b rebuilt by protocol rounds, the lead included", ok,
+    m0.report(f"12 full cycle: time, graph and {m0.THIRD} rebuilt by protocol rounds, the lead included", ok,
               f"rounds (target, author, witness): {rounds}; generations {gens}; planned lead switches "
               f"{[(NAMES[r['writer']], NAMES[r['author']]) for r in planned]} each before the lead's own round "
               f"({len(took)} took the disk); the new generations greet: {seen}; one decision per round {per}; "
@@ -362,7 +362,7 @@ def scenario_deaf():
     m = Machine("deaf", []).start()
     try:
         m.com[2].wait(r"^PROTOCOL kernel=graph start rc=0", 900)
-        m.com[3].wait(r"^PROTOCOL kernel=graph-b start rc=0", 900)
+        m.com[3].wait(rf"^PROTOCOL kernel={m0.THIRD} start rc=0", 900)
         time.sleep(60)
         n = {k: len(m.com[k].items) for k in (1, 2, 3)}
         m.send(1, "deaf\r")
@@ -382,7 +382,7 @@ def scenario_deaf():
         time.sleep(90)
         refused = {k: len([l for l in m.com[k].lines()[n[k]:] if "REFUSED" in l]) for k in (2, 3)}
         given_up = [l for k in (2, 3) for l in m.com[k].lines()[n[k]:] if "unanswered for" in l and "given up" in l]
-        hb = {k: m.com[k].find(r"^HB kernel=\S+ t=\d+ .*hears=time,graph,graph-b")[-1:] for k in (2, 3)}
+        hb = {k: m.com[k].find(rf"^HB kernel=\S+ t=\d+ .*hears=time,graph,{m0.THIRD}")[-1:] for k in (2, 3)}
     finally:
         m.stop()
     chain, problem = m.chain()
@@ -475,7 +475,7 @@ def scenario_dispute():
     try:
         m.until(lambda: recs(m.live_chain(), "LIN_PROBATION"), 3 * 3600, "time's round")
         time.sleep(20)
-        for n, k, other in ((2, "graph", "graph-b"), (3, "graph-b", "graph"), (2, "graph", "graph-b")):
+        for n, k, other in ((2, "graph", m0.THIRD), (3, m0.THIRD, "graph"), (2, "graph", m0.THIRD)):
             start, ostart = len(m.com[n].items), len(m.com[5 - n].items)
             m.send(n, "halt\r")
             _, h = m.com[n].wait(rf"^HALT kernel={k} ", 30, start)
@@ -493,9 +493,9 @@ def scenario_dispute():
     leads = recs(chain, "LIN_LEAD")
     took = [NAMES[r["author"]] for r in leads if text(r) == "leader silent"]
     back = [r for r in leads if text(r).startswith("planned: mediation")]
-    ok = (problem is None and took == ["graph-b", "graph", "graph-b"] and len(back) == 1 and back[0]["author"] == 1
+    ok = (problem is None and took == [m0.THIRD, "graph", m0.THIRD] and len(back) == 1 and back[0]["author"] == 1
           and back[0]["writer"] == 2 and chain[-1]["sum_leader"] == 1)
-    m0.report("mediation: a lead dispute between graph and graph-b is settled", bool(ok),
+    m0.report(f"mediation: a lead dispute between graph and {m0.THIRD} is settled", bool(ok),
               f"{'; '.join(out)}; takeovers in the lineage by {took}; the protocol said: "
               f"{' | '.join(sorted(set(x[3].group(1) for x in said)))}; then '{text(back[0]) if back else None}' "
               f"written by {NAMES[back[0]['writer']] if back else None}; leader now "

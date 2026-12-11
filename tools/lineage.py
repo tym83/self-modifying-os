@@ -24,7 +24,8 @@ REC = C["LINEAGE_RECORD_SIZE"]
 KINDS = {C["LIN_GENESIS"]: "GENESIS", C["LIN_ROUND"]: "ROUND", C["LIN_BUILD"]: "BUILD", C["LIN_CHECK"]: "CHECK",
          C["LIN_DECISION"]: "DECISION", C["LIN_PROBATION"]: "PROBATION", C["LIN_LEAD"]: "LEAD",
          C["LIN_TASK"]: "TASK"}
-NAMES = {0: "time", 1: "graph", 2: "graph-b"}
+# kernel 2 under the name the Makefile's THIRD gives it
+NAMES = {0: "time", 1: "graph", 2: "graph-b" if os.environ.get("THIRD", "relations") in ("graph-b", "graphb") else "relations"}
 ZERO = bytes(32)
 
 

@@ -167,7 +167,7 @@ static void execute_work(const struct work *w)
     __atomic_store_n(&completion_ready, 1, __ATOMIC_RELEASE);
 }
 
-static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "graph-b" : "?"; }
+static const char *kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? SELFOS_THIRD : "?"; }
 static void heartbeat_step(void);
 static unsigned third(unsigned a, unsigned b) { return 3 - a - b; }
 
@@ -668,7 +668,7 @@ static void effects_tick(void)
             self_status->resets[k] = st.peer[k].resyncs;
         }
         kprintf("HB kernel=time t=%lu beat=%lu hears=time%s%s\n", st.ticks / SO_TICK_HZ, st.beat,
-                (st.hears & 2) ? ",graph" : "", (st.hears & 4) ? ",graph-b" : "");
+                (st.hears & 2) ? ",graph" : "", (st.hears & 4) ? "," SELFOS_THIRD : "");
         kprintf("STAT kernel=time t=%lu recv_graph=%lu recv_table=%lu sent_graph=%lu sent_table=%lu "
                 "stream_graph=%lu stream_table=%lu seq_graph=%lu seq_table=%lu\n",
                 st.ticks / SO_TICK_HZ, st.peer[1].letters, st.peer[2].letters, self_status->sent[1],

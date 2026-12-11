@@ -29,6 +29,10 @@
 #include "../gen/selfos.h"
 #include "sha256.h"
 #include "virtio-blk.h"
+/* the name of kernel 2 in console lines: the Makefile's THIRD */
+#ifndef SELFOS_THIRD
+#define SELFOS_THIRD "relations"
+#endif
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 
@@ -84,7 +88,7 @@ static void mach_hex(char *out, const uint8_t *h, unsigned n)
     for (unsigned i = 0; i < n; i++) { out[2 * i] = d[h[i] >> 4]; out[2 * i + 1] = d[h[i] & 15]; }
     out[2 * n] = 0;
 }
-static const char *mach_kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? "graph-b" : "?"; }
+static const char *mach_kname(unsigned k) { return k == 0 ? "time" : k == 1 ? "graph" : k == 2 ? SELFOS_THIRD : "?"; }
 
 /* ---- the disk owner ---- */
 struct mach_round_record {

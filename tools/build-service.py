@@ -38,6 +38,15 @@ from selfos_spec import C, offset, pack, unpack  # noqa: E402
 
 SOURCE_TREE = ["Makefile", "boot", "kernels", "shared", "tools"]
 KERNEL_NAMES = {0: "time", 1: "graph", 2: "graphb"}
+# the image of kernel 2: the relations kernel, or graph-b when the Makefile's
+# THIRD names it (the builder keeps the name "graphb" for its directory)
+THIRD_IMAGE = "graphb" if os.environ.get("THIRD", "relations") in ("graph-b", "graphb") else "relations"
+
+
+def image_path(target, generation):
+    """The make target of TARGET's image of GENERATION."""
+    return {0: "build/time.elf", 1: f"build/graph-g{generation}.elf",
+            2: f"build/{THIRD_IMAGE}-g{generation}.elf"}[target]
 TOOLS = ["gcc", "as", "ld", "ar", "ranlib", "objcopy", "sbcl"]
 
 
@@ -174,7 +183,7 @@ class Builder:
         deps = os.path.join(self.work, "deps")
         if not os.path.islink(deps):
             os.symlink(os.path.join(ROOT, "deps"), deps)
-        name = {0: "build/time.elf", 1: f"build/graph-g{generation}.elf", 2: f"build/graphb-g{generation}.elf"}[target]
+        name = image_path(target, generation)
         p = subprocess.run(["nice", "make", "-j4", name], cwd=self.work, env=self.env(), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
         tail = p.stdout[-400:]
@@ -287,8 +296,7 @@ class Service:
         ih = self.store.put_image(image)
         # lispc's symbol map goes with the image: the checker names the
         # function of every CR3 write from it (invariant 2, rule 7)
-        built_map = os.path.join(b.work, {0: "build/time.elf", 1: f"build/graph-g{gen}.elf",
-                                          2: f"build/graphb-g{gen}.elf"}[target] + ".map")
+        built_map = os.path.join(b.work, image_path(target, gen) + ".map")
         if os.path.exists(built_map):
             shutil.copy(built_map, os.path.join(self.store.path, "images", ih + ".map"))
         log(f"{KERNEL_NAMES[k]} BUILD {role} done image={ih[:16]} size={len(image)} "

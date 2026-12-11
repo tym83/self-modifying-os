@@ -64,10 +64,10 @@ amae_env() {
 }
 HOSTED="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O2 -w -I$A/runtime"
 if [ ! -x "$W/tc-core" ] || [ "$A/.pinned" -nt "$W/tc-core" ]; then
-	cc $HOSTED $A/boot/tc.c $A/runtime/amae.c -o "$W/seed" -lm
+	${CC:-cc} $HOSTED $A/boot/tc.c $A/runtime/amae.c -o "$W/seed" -lm
 	fresh
 	amae_env AMAE_GIVE_HEART=1 "$W/seed" < $A/compiler.amae > "$W/tc-core.c"
-	cc $HOSTED "$W/tc-core.c" $A/runtime/amae.c -o "$W/tc-core" -lm
+	${CC:-cc} $HOSTED "$W/tc-core.c" $A/runtime/amae.c -o "$W/tc-core" -lm
 fi
 
 # ---- the library: the pinned one, the kernel's own over it, the generation
@@ -85,7 +85,7 @@ amae_env AMAE_PLATFORM=kernel AMAE_DIR="$ROOT/kernels/relations" AMAE_LIB="$ROOT
 	"$W/tc-core" < kernels/relations/relations.amae > "$G/relations.c" 2> "$G/compile.err" || true
 if [ -s "$G/compile.err" ]; then cat "$G/compile.err" >&2; exit 1; fi
 MAP="-ffile-prefix-map=$ROOT=."
-cc -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fno-pic -fno-pie \
+${CC:-cc} -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fno-pic -fno-pie \
 	$MAP -I$A/runtime -c "$G/relations.c" -o "$G/relations.o"
 
 # ---- the kernel layer and the core, as the pinned Makefile's `make kernel`
@@ -97,13 +97,13 @@ objects=
 for src in core/runtime.c core/elsewhere.c lib/mem.c lib/num.c lib/fmt.c kernel/kernel.c kernel/pf.c kernel/fp.c; do
 	obj=$W/layer-$(echo "$src" | tr / -).o
 	# shellcheck disable=SC2086
-	cc $KCFLAGS -c "$A/runtime/$src" -o "$obj"
+	${CC:-cc} $KCFLAGS -c "$A/runtime/$src" -o "$obj"
 	objects="$objects $obj"
 done
 objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
 	--rename-section .data=.handoff,alloc,load,readonly,code,contents build/handoff.bin "$W/handoff.o"
 # shellcheck disable=SC2086
-cc -nostdlib -no-pie -static -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -Wl,--build-id=none \
+${CC:-cc} -nostdlib -no-pie -static -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -Wl,--build-id=none \
 	-Wl,--no-dynamic-linker $objects "$G/relations.o" "$W/handoff.o" -T "$A/runtime/kernel/kernel.ld" \
 	-Wl,-Map="$G/link.map" -o "$OUT"
 # the symbol map next to the image, address and name, as lispc writes one for

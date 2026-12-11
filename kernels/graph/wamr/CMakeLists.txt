@@ -23,6 +23,10 @@ set(WAMR_DISABLE_WRITE_GS_BASE 1)
 set(WAMR_DISABLE_APP_ENTRY 1)
 set(WAMR_BUILD_MEMORY_PROFILING 0)
 set(WAMR_BUILD_ALLOC_WITH_USAGE 1)
+# the name of kernel 2 in console lines (the Makefile's THIRD)
+if(DEFINED SELFOS_THIRD)
+  add_compile_definitions(SELFOS_THIRD="${SELFOS_THIRD}")
+endif()
 set(SHARED_PLATFORM_CONFIG "${CMAKE_CURRENT_LIST_DIR}/selfos.cmake")
 # Callbacks enter Lisp, whose CPU block and value stack live in R14/R15.
 # Reserve them throughout native frames, not only at the outer SysV boundary.

@@ -141,7 +141,7 @@ class Machine:
         args = [sys.executable, os.path.join(ROOT, "tools", "mkdisk.py"), "lineage", self.disk,
                 "--image", "time=" + os.path.join(BUILD, "time.elf"),
                 "--image", "graph=" + os.path.join(BUILD, "graph-g1.elf"),
-                "--image", "graphb=" + os.path.join(BUILD, "graphb-g1.elf"),
+                "--image", "graphb=" + os.path.join(BUILD, f"{m0.THIRD_IMAGE}-g1.elf"),
                 "--protocol", os.path.join(BUILD, "rounds", fixture + ".wasm"), "--source-hash", tree_hash()]
         if preset:
             args += ["--preset", preset, "--next", os.path.join(BUILD, "graph-g2.elf")]
@@ -307,7 +307,7 @@ def scenario_accept():
         i_start, start = m.com[1].wait(r"^SLOT kernel=time start subject=graph slot=1 gen=2 rc=\d+", 1)
         t0 = m.com[1].when(i_start) if start is not None else None
         if t0:
-            for n, k in ((1, "time"), (3, "graph-b")):
+            for n, k in ((1, "time"), (3, m0.THIRD)):
                 hb_others[k] = heartbeat_gap(m.com[n], k, t0 - 10, t0 + 20)
     finally:
         m.stop()
@@ -348,10 +348,10 @@ def scenario_accept():
               f"lineage generations {chain[-1]['sum_generation']}")
     others = all(g is not None and g[0] is not None and g[0] < 3.0 for g in hb_others.values())
     m0.report("12 full cycle (machinery)", bool(others) and chain[-1]["sum_generation"][1] == 2,
-              "graph was rebuilt and restarted in its partition while time and graph-b kept beating "
+              f"graph was rebuilt and restarted in its partition while time and {m0.THIRD} kept beating "
               + ", ".join(f"{k}: longest heartbeat pause {g[0] and round(g[0], 2)} s over {g[1]} beats"
                           for k, g in hb_others.items())
-              + "; graph-b's round under graph as leader is check 7; rotating every kernel, the lead "
+              + f"; {m0.THIRD}'s round under graph as leader is check 7; rotating every kernel, the lead "
                 "included, through rounds needs the Amae protocol (milestone 1, part B)")
     return m, chain
 
@@ -426,7 +426,7 @@ def scenario_rollback(name, fixture, label):
                 (l.startswith("HB kernel=graph ") if not spin else "MASKSPIN kernel=graph" in l)]
         t_hang = hang[-1] if hang else None
         gaps = {k: heartbeat_gap(m.com[n], k, t_fail - 20, t_back + 5) if t_fail and t_back else (None, 0)
-                for n, k in ((1, "time"), (3, "graph-b"))}
+                for n, k in ((1, "time"), (3, m0.THIRD))}
         time.sleep(2)
         img = running_image(m.qmp, open(os.path.join(BUILD, "graph-g1.elf"), "rb").read())
     finally:
@@ -491,8 +491,8 @@ def scenario_lead():
     graph-b with time as witness."""
     m = Machine("lead", "lead").start()
     try:
-        m.com[1].wait(r"^HB kernel=time .*hears=time,graph,graph-b", 400)
-        m.com[2].wait(r"^HB kernel=graph .*hears=time,graph,graph-b", 60)
+        m.com[1].wait(rf"^HB kernel=time .*hears=time,graph,{m0.THIRD}", 400)
+        m.com[2].wait(rf"^HB kernel=graph .*hears=time,graph,{m0.THIRD}", 60)
         time.sleep(5)
         n1 = len(m.com[1].items)
         t_halt = time.monotonic()
@@ -502,11 +502,11 @@ def scenario_lead():
         _, own = m.com[2].wait(r"^LINEAGE kernel=graph append index=(\d+) kind=7 ", 120)
         i_back, back = m.com[1].wait(r"^BOOT kernel=time gen=1 .*reason=restart-by-successor", 180, n1)
         t_back = m.com[1].when(i_back) if back else time.monotonic()
-        relief = {k: heartbeat_gap(m.com[n], k, t_halt, t_back) for n, k in ((2, "graph"), (3, "graph-b"))}
-        letters = [l for l in m.com[3].lines()[len(m.com[3].lines()) // 2:] if l.startswith("HB kernel=graph-b")
+        relief = {k: heartbeat_gap(m.com[n], k, t_halt, t_back) for n, k in ((2, "graph"), (3, m0.THIRD))}
+        letters = [l for l in m.com[3].lines()[len(m.com[3].lines()) // 2:] if l.startswith(f"HB kernel={m0.THIRD} ")
                    and "graph" in l.split("hears=")[-1].split(",")]
         _, passed = m.com[2].wait(r"says STEP probation-passed status=0", 2400)
-        _, greet = m.com[3].wait(r"^GREET kernel=graph-b gen=2 rule=shell-greet", 60)
+        _, greet = m.com[3].wait(rf"^GREET kernel={m0.THIRD} gen=2 rule=shell-greet", 60)
     finally:
         m.stop()
     chain, problem = m.chain()
@@ -521,12 +521,12 @@ def scenario_lead():
               f"{tk and tk.group(0)} | LEAD record {own and own.group(1)} on the disk: leader="
               f"{L.NAMES.get(leads[-1]['sum_leader']) if leads else None} standby="
               f"{L.NAMES.get(leads[-1]['sum_standby']) if leads else None}; lead cell leader="
-              f"{lead and L.NAMES.get(lead['leader'])} | then a round under the new leader: graph-b accepted gen 2 "
+              f"{lead and L.NAMES.get(lead['leader'])} | then a round under the new leader: {m0.THIRD} accepted gen 2 "
               f"(author graph, witness time): {greet and greet.group(0)}")
     m0.report("7b heartbeats keep flowing during relief", relief_ok and bool(letters),
               "from time's halt to its restart by graph: " + ", ".join(
                   f"{k} longest heartbeat pause {g[0] and round(g[0], 2)} s over {g[1]} beats"
-                  for k, g in relief.items()) + f"; graph-b keeps hearing graph's heartbeat letters")
+                  for k, g in relief.items()) + f"; {m0.THIRD} keeps hearing graph's heartbeat letters")
     m0.report("18 lead crash, standby takes over and recovers the store (machinery)",
               bool(own and problem is None and leads and leads[-1]["index"] == int(own.group(1))),
               f"graph reopened the lineage disk as its owner, verified the chain and appended LEAD at index "
