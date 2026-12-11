@@ -93,6 +93,16 @@ $(B)/time.elf: $(TIME_OBJ) kernels/time/linker.ld tools/link-clean.py $(B)/time-
 	python3 tools/link-clean.py $@ ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_OBJ) \
 		--start-group $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a $(LIBGCC) --end-group
 
+# the same time kernel with a small journal (kernels/time/journal.c,
+# JOURNAL_SMALL): tests wrap its journal many times within minutes
+$(B)/time-jsmall/journal.o: kernels/time/journal.c kernels/time/kernel.h $(SPEC_H)
+	mkdir -p $(B)/time-jsmall
+	gcc $(TIME_CFLAGS) -DJOURNAL_SMALL -c $< -o $@
+TIME_JSMALL_OBJ := $(filter-out $(B)/time/journal.o,$(TIME_OBJ)) $(B)/time-jsmall/journal.o
+$(B)/time-jsmall.elf: $(TIME_JSMALL_OBJ) kernels/time/linker.ld tools/link-clean.py $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a
+	python3 tools/link-clean.py $@ ld $(LDFLAGS) --gc-sections -T kernels/time/linker.ld -o $@ $(TIME_JSMALL_OBJ) \
+		--start-group $(B)/time-wasm3/libm3.a $(B)/infer-time/libinfer.a $(LIBGCC) --end-group
+
 # ---- graph (Lisp), compiled to x86-64 by tools/lispc, built twice with
 # different generation numbers
 LISPC := $(sort $(wildcard tools/lispc/*.lisp))
@@ -166,7 +176,7 @@ m1a-images: $(patsubst %,$(B)/rounds/%.wasm,$(ROUNDS)) $(B)/m1a/boot.img $(B)/m1
 $(B)/protocol.wasm: protocol/protocol.amae protocol/platform.c tools/build-protocol.sh tools/amae.lock \
 		tools/check-protocol-wasm.py $(SPEC_H)
 	sh tools/build-protocol.sh $@
-m1b-images: m1a-images $(B)/protocol.wasm
+m1b-images: m1a-images $(B)/protocol.wasm $(B)/time-jsmall.elf
 
 clean:
 	rm -rf build

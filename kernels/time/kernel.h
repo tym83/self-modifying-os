@@ -18,7 +18,7 @@ typedef unsigned long usize;
 /* Partition-private layout of time (inside TIME_BASE..TIME_BASE+TIME_SIZE). */
 #define TIME_PT_POOL (SO_TIME_BASE + 0x40000)  /* page-table pages */
 #define TIME_PT_POOL_END (SO_TIME_BASE + 0x100000)
-#define JOURNAL_BASE 0x08000000ull           /* append-only journal, survives restarts */
+#define JOURNAL_BASE 0x08000000ull           /* the journal and its checkpoints, survive restarts */
 #define JOURNAL_END 0x0FF00000ull
 
 /* ---- lib.c ---- */
@@ -64,6 +64,9 @@ void wasm_check(void);
 void wasm_work(unsigned operation, u64 now);
 void wasm_replay_mode(int replay, u32 hears);
 u64 wasm_state_hash(void);
+u64 wasm_checkpoint_save(u8 *dst, u64 cap);       /* the modules' state; bytes written */
+void wasm_checkpoint_load(const u8 *src, u64 n);
+u64 machine_tsc_per_ms(void);
 
 /* the protocol module and the machinery under it (spec section 10) */
 struct proto_letter_out { u32 to, len; u8 bytes[SO_LETTER_MAX_PAYLOAD]; };
@@ -83,6 +86,9 @@ void machine_check_protocol(void);
 int machine_submit(const struct proto_request_out *r);
 void machine_poll(void);
 void machine_serve(const u8 *payload, u32 len);
+void machine_forwarded_done(u32 id);
+void machine_adopt(u32 id, u32 op);
+void protocol_adopt_dispatched(void);
 void machine_internal_answer(u32 op, const u8 *payload, u32 len);
 void machine_observe(u16 kind, const char *text, u32 n);
 void machine_condense(void);

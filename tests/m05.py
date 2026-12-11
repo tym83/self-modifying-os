@@ -14,33 +14,56 @@ ROOT = Path(m0.ROOT)
 MANIFEST = json.loads((ROOT / 'shared/wasm/expected.json').read_text())['modules']
 CASE_COUNT = sum(len(module.get('cases') or [None]) for module in MANIFEST)
 
+JOURNAL_BASE, JOURNAL_END = 0x08000000, 0x0FF00000
+SEGMENTS, CKPT_SIZE = 3, 0x400000
+SEG_BASE = JOURNAL_BASE + 0x2000 + SEGMENTS * CKPT_SIZE
+SEG_SIZE = ((JOURNAL_END - SEG_BASE) // SEGMENTS) & ~0xFFF
+
+
 def journal(qmp):
-    header = qmp.mem(0x08000000, 32)
-    magic, count, size, _ = struct.unpack('<4Q', header)
-    assert magic == 0x4c414e524e4a4c45 and size < 0x07f00000
-    data = qmp.mem(0x08002000, size)
-    offset = 0
+    """Walk the time kernel's journal from the oldest segment still in place
+    (kernels/time/journal.c) and recompute every completed work item."""
+    header = qmp.mem(JOURNAL_BASE, 8 * (6 + 2 * SEGMENTS))
+    words = struct.unpack(f'<{6 + 2 * SEGMENTS}Q', header)
+    magic, count, size, seg = words[:4]
+    first, number = words[4:4 + SEGMENTS], words[4 + SEGMENTS:4 + 2 * SEGMENTS]
+    assert magic == 0x4c414e524e4a4c46 and size < SEG_SIZE
+    oldest = min((n for n in number if n != 2 ** 64 - 1 and n + SEGMENTS > seg), default=seg)
     pending = None
     cpus = set()
     completions = 0
-    for index in range(count):
-        magic, kind, length, clock, crc, pad = struct.unpack_from('<IHHQII', data, offset)
-        assert magic == 0x4c4e524a and clock == index + 1 and pad == 0
-        payload = data[offset + 24:offset + 24 + length]
-        if kind == 7:
-            assert pending is None
-            pending = struct.unpack('<QQQII', payload)
-            assert pending[3] == pending[0] % 2
-        elif kind == 8:
-            result = struct.unpack('<QQQII', payload)
-            assert pending and result[:2] == pending[:2] and result[3:] == pending[3:]
-            value = result[1]
-            for i in range(4096):
-                value = ((value ^ (value >> 17)) * 0x9e3779b97f4a7c15 + i) & ((1 << 64) - 1)
-            assert result[2] == value
-            cpus.add(result[3]); completions += 1; pending = None
-        offset += (24 + length + 7) & ~7
-    assert offset == size and cpus == {0, 1}
+    index = first[oldest % SEGMENTS]
+    for n in range(oldest, seg + 1):
+        slot = n % SEGMENTS
+        assert number[slot] == n and first[slot] == index
+        data = qmp.mem(SEG_BASE + slot * SEG_SIZE, SEG_SIZE if n < seg else size)
+        offset = 0
+        while index < count:
+            magic, kind, length, clock, crc, pad = struct.unpack_from('<IHHQII', data, offset)
+            assert magic == 0x4c4e524a and clock == index + 1 and pad == 0
+            payload = data[offset + 24:offset + 24 + length]
+            offset += (24 + length + 7) & ~7
+            index += 1
+            if kind == 7:
+                assert pending is None
+                pending = struct.unpack('<QQQII', payload)
+                assert pending[3] == pending[0] % 2
+            elif kind == 8:
+                result = struct.unpack('<QQQII', payload)
+                if pending is None and completions == 0:
+                    continue  # dispatched in a segment that is gone
+                assert pending and result[:2] == pending[:2] and result[3:] == pending[3:]
+                value = result[1]
+                for i in range(4096):
+                    value = ((value ^ (value >> 17)) * 0x9e3779b97f4a7c15 + i) & ((1 << 64) - 1)
+                assert result[2] == value
+                cpus.add(result[3]); completions += 1; pending = None
+            elif kind == 13:
+                assert struct.unpack('<Q', payload)[0] == n + 1
+                break
+        if n == seg:
+            assert offset == size
+    assert index == count and cpus == {0, 1}
     return completions
 
 def checks(com, qmp):

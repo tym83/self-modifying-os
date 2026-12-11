@@ -8,14 +8,42 @@
  * into the kernel state, publishes the state hash with the entry index, and
  * then performs the entry's effects (letters, output, handoff). Replay folds
  * the same entries with effects suppressed and must reach the same hash.
+ *
+ * The journal is bounded. It is cut into JOURNAL_SEGMENTS segments used in
+ * turn. When the current segment holds enough entries, the recorder ends it
+ * with a J_CHECKPOINT entry and goes on in the next one; the executor, when
+ * it folds that entry, saves its folded state (struct state and the WebAssembly
+ * modules) as the checkpoint of the next segment. Replay starts from the
+ * latest checkpoint at or before the published index. The recorder reuses a
+ * segment only after the executor has written the checkpoint of the segment
+ * it leaves, so the previous checkpoint and its entries are always kept as
+ * well: the state can be wound back to it.
  */
 #include "kernel.h"
 
 #define J_MAGIC 0x4C4E524A
-#define JHDR_MAGIC 0x4C414E524E4A4C45ull
+#define JHDR_MAGIC 0x4C414E524E4A4C46ull /* the segmented journal */
+#define JCKPT_MAGIC 0x54504B434E524A4Cull
+
+/* Layout inside JOURNAL_BASE..JOURNAL_END: the header page, the effects page,
+   one checkpoint area per segment, then the segments. A build with
+   JOURNAL_SMALL (make TIME_JOURNAL=small) keeps tiny segments, so that tests
+   wrap the journal many times in minutes. */
+#define JOURNAL_SEGMENTS 3
+#define JOURNAL_CKPT_SIZE 0x400000ull
+#define JOURNAL_CKPT_BASE (JOURNAL_BASE + 0x2000)
+#define JOURNAL_SEG_BASE (JOURNAL_CKPT_BASE + JOURNAL_SEGMENTS * JOURNAL_CKPT_SIZE)
+#ifdef JOURNAL_SMALL
+#define JOURNAL_SEGMENT_ENTRIES 256
+#define JOURNAL_SEGMENT_SIZE 0x400000ull
+#else
+#define JOURNAL_SEGMENT_ENTRIES 2048
+#define JOURNAL_SEGMENT_SIZE (((JOURNAL_END - JOURNAL_SEG_BASE) / JOURNAL_SEGMENTS) & ~0xFFFull)
+#endif
+_Static_assert(JOURNAL_SEG_BASE + JOURNAL_SEGMENTS * JOURNAL_SEGMENT_SIZE <= JOURNAL_END, "journal layout");
 
 enum { J_TICK = 1, J_SERIAL, J_IPI, J_LETTER, J_CORRUPT, J_RESYNC, J_WORK, J_RESULT,
-       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER, J_ANSWER };
+       J_MODULE_DATA, J_MODULE_COMMIT, J_MODULE_OWNER, J_ANSWER, J_CHECKPOINT };
 
 /* J_ANSWER: the machinery's answer to a request of time's protocol module */
 struct j_answer {
@@ -30,9 +58,21 @@ struct work {
 
 struct jhdr {
     u64 magic;
-    volatile u64 count; /* committed entries */
-    volatile u64 bytes; /* committed bytes after the entry area start */
-    u64 pad;
+    volatile u64 count; /* committed entries since the cold boot */
+    volatile u64 bytes; /* committed bytes in the current segment */
+    volatile u64 seg;   /* the current segment's number; it lives in slot seg % JOURNAL_SEGMENTS */
+    volatile u64 first[JOURNAL_SEGMENTS];  /* index of the first entry each slot holds */
+    volatile u64 number[JOURNAL_SEGMENTS]; /* the segment number each slot holds; ~0 none */
+    volatile u64 checkpointed; /* the newest segment whose checkpoint the executor wrote */
+    volatile u64 switching;    /* 1 + the index of a J_CHECKPOINT entry while the recorder moves on */
+};
+
+/* A checkpoint: the folded state after the J_CHECKPOINT entry that ended the
+   previous segment, that is before the first entry of its own segment. */
+struct jckpt {
+    u64 magic, number, index, bytes, sum;
+    volatile u64 valid;
+    u64 pad[2];
 };
 
 struct jentry {
@@ -71,7 +111,8 @@ struct effects {
 
 #define JHDR ((struct jhdr *)JOURNAL_BASE)
 #define EFFECTS ((struct effects *)(JOURNAL_BASE + 0x1000))
-#define JDATA (JOURNAL_BASE + 0x2000)
+#define CKPT(slot) ((struct jckpt *)(JOURNAL_CKPT_BASE + (u64)(slot) * JOURNAL_CKPT_SIZE))
+#define SEG(slot) (JOURNAL_SEG_BASE + (u64)(slot) * JOURNAL_SEGMENT_SIZE)
 
 /* ---- kernel state: everything here is a pure function of the journal ---- */
 struct peer_state {
@@ -91,7 +132,8 @@ struct state {
     u32 module_bytes, module_crc;
 };
 
-enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE, CMD_USER };
+enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE, CMD_USER,
+       CMD_DEAF };
 
 static struct state st;
 static u8 user[192]; /* the last user line, for its effects */
@@ -138,9 +180,9 @@ static void j_append(u16 type, const void *p, u16 len)
 {
     u64 off = JHDR->bytes;
     u64 need = align8(sizeof(struct jentry) + len);
-    if (JDATA + off + need > JOURNAL_END)
-        panic("journal full");
-    struct jentry *e = (struct jentry *)(JDATA + off);
+    if (off + need > JOURNAL_SEGMENT_SIZE)
+        panic("journal segment full: the executor fell a whole segment behind");
+    struct jentry *e = (struct jentry *)(SEG(JHDR->seg % JOURNAL_SEGMENTS) + off);
     e->magic = J_MAGIC;
     e->type = type;
     e->len = len;
@@ -152,6 +194,45 @@ static void j_append(u16 type, const void *p, u16 len)
     JHDR->bytes = off + need;
     barrier();
     JHDR->count = JHDR->count + 1;
+}
+
+/* The second half of a move to the next segment, after its J_CHECKPOINT
+   entry is committed (also finished at a restart that cut it short). */
+static void j_switch(void)
+{
+    u64 s = JHDR->seg + 1;
+    unsigned slot = (unsigned)(s % JOURNAL_SEGMENTS);
+    JHDR->first[slot] = JHDR->count;
+    JHDR->number[slot] = s;
+    barrier();
+    JHDR->bytes = 0;
+    JHDR->seg = s;
+    barrier();
+    JHDR->switching = 0;
+}
+
+/* End the current segment when it is full enough and the executor has
+   written its checkpoint; the slot taken next loses its old segment and
+   checkpoint first. Called between whole groups of entries, never inside a
+   snapshot transfer. Returns 1 when it appended. */
+static int j_next_segment(void)
+{
+    u64 s = JHDR->seg;
+    if (JHDR->count - JHDR->first[s % JOURNAL_SEGMENTS] < JOURNAL_SEGMENT_ENTRIES &&
+        JHDR->bytes < JOURNAL_SEGMENT_SIZE / 2)
+        return 0;
+    if (__atomic_load_n(&JHDR->checkpointed, __ATOMIC_ACQUIRE) < s)
+        return 0;
+    unsigned next = (unsigned)((s + 1) % JOURNAL_SEGMENTS);
+    CKPT(next)->valid = 0;
+    JHDR->number[next] = ~0ull;
+    barrier();
+    JHDR->switching = 1 + JHDR->count;
+    barrier();
+    u64 number = s + 1;
+    j_append(J_CHECKPOINT, &number, sizeof number);
+    j_switch();
+    return 1;
 }
 
 /* ---- fold: state transition per entry ---- */
@@ -169,6 +250,8 @@ static void parse_line(void)
         st.halts++;
     } else if (!memcmp(l, "wedge", 5)) {
         st.cmd = CMD_WEDGE;
+    } else if (!memcmp(l, "deaf", 4)) {
+        st.cmd = CMD_DEAF;
     } else if (!memcmp(l, "stat", 4)) {
         st.cmd = CMD_STAT;
     } else if (!memcmp(l, "baseline", 8)) {
@@ -351,6 +434,10 @@ static void fold(const struct jentry *e)
         st.peer[r->src % 3].resyncs++;
         break;
     }
+    case J_CHECKPOINT:
+        /* the state after this entry is the next segment's checkpoint */
+        if (st.module_bytes) panic("checkpoint inside a snapshot transfer");
+        break;
     }
     if (e->type == J_TICK || st.cmd == CMD_BASELINE || st.cmd == CMD_MIGRATE) {
         wasm_replay_mode(module_replay, st.hears);
@@ -364,6 +451,64 @@ static void fold(const struct jentry *e)
 }
 
 static void state_hash(u8 out[32]) { sha256(&st, sizeof st, out); }
+
+/* ---- checkpoints (executor CPU) ---- */
+static u64 sum64(const void *p, u64 n)
+{
+    const u64 *w = p;
+    u64 h = 0x9e3779b97f4a7c15ull ^ n;
+    for (u64 i = 0; i < n / 8; i++) h = (h ^ w[i]) * 0x100000001b3ull + (h >> 29);
+    return h;
+}
+
+static void checkpoint_save(u64 number)
+{
+    struct jckpt *c = CKPT(number % JOURNAL_SEGMENTS);
+    c->valid = 0;
+    barrier();
+    u8 *p = (u8 *)(c + 1);
+    u64 cap = JOURNAL_CKPT_SIZE - sizeof *c;
+    memcpy(p, &st, sizeof st);
+    u64 n = align8(sizeof st);
+    n += wasm_checkpoint_save(p + n, cap - n);
+    c->magic = JCKPT_MAGIC;
+    c->number = number;
+    c->index = st.entries;
+    c->bytes = n;
+    c->sum = sum64(p, n);
+    barrier();
+    c->valid = 1;
+    if (!replaying)
+        kprintf("CHECKPOINT kernel=time segment=%lu index=%lu bytes=%lu\n", number, st.entries, n);
+}
+
+/* The executor folded a J_CHECKPOINT entry: its checkpoint is written once
+   (replay rewrites one only if a halt cut it off). */
+static void checkpoint_at(const struct jentry *e)
+{
+    u64 number;
+    memcpy(&number, e->payload, sizeof number);
+    const struct jckpt *c = CKPT(number % JOURNAL_SEGMENTS);
+    if (!(c->valid && c->magic == JCKPT_MAGIC && c->number == number && c->index == st.entries))
+        checkpoint_save(number);
+    if (JHDR->checkpointed < number)
+        __atomic_store_n(&JHDR->checkpointed, number, __ATOMIC_RELEASE);
+}
+
+static int checkpoint_usable(unsigned slot, u64 target)
+{
+    const struct jckpt *c = CKPT(slot);
+    return c->valid && c->magic == JCKPT_MAGIC && JHDR->number[slot] == c->number && JHDR->first[slot] == c->index &&
+           c->index <= target && c->index <= JHDR->count && c->bytes <= JOURNAL_CKPT_SIZE - sizeof *c &&
+           c->sum == sum64(c + 1, c->bytes);
+}
+
+static u64 rdtsc(void)
+{
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (u64)hi << 32 | lo;
+}
 
 static void publish(void)
 {
@@ -531,6 +676,8 @@ static void effects_tick(void)
     }
 }
 
+static int deaf;
+
 static void do_halt(void)
 {
     char hx[65];
@@ -585,8 +732,13 @@ static void effects(const struct jentry *e)
             kprintf("REPORT kernel=time from=%s ring=%s->%s reason=%u epoch=%u seq=%lu\n", kname(h->src),
                     kname(c->ring_src), kname(c->ring_dst), c->reason, c->epoch, c->seq);
         }
-        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ)
+        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ && !deaf)
             machine_serve(e->payload + sizeof *h, h->payload_len);
+        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_ANS &&
+            h->payload_len >= sizeof(struct so_machine_header)) {
+            const struct so_machine_header *mh = (const void *)(e->payload + sizeof *h);
+            if (mh->origin == SO_KERNEL_TIME) machine_forwarded_done(mh->request);
+        }
         if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_BOOT)
             kprintf("PEER kernel=time peer=%s gen=%u booted\n", kname(h->src), h->sender_gen);
         break;
@@ -626,6 +778,11 @@ static void effects(const struct jentry *e)
         irq_on();
         for (;;)
             cpu_relax();
+    } else if (st.cmd == CMD_DEAF) {
+        /* test of the deaf-leader rule: time keeps beating and folding but
+           no longer serves the machine requests of the other kernels */
+        deaf = 1;
+        kprintf("DEAF kernel=time machine requests of the other kernels are dropped from now on\n");
     } else if (st.cmd == CMD_STAT) {
         kprintf("STATE kernel=time entries=%lu ticks=%lu beat=%lu\n", st.entries, st.ticks, st.beat);
     } else if (st.cmd == CMD_USER && !replaying) {
@@ -636,7 +793,32 @@ static void effects(const struct jentry *e)
 }
 
 /* ---- executor CPU ---- */
-static const struct jentry *entry_at(u64 off) { return (const struct jentry *)(JDATA + off); }
+/* The executor's place in the journal: a slot and an offset inside it. */
+struct cursor {
+    unsigned slot;
+    u64 off;
+};
+
+static const struct jentry *cursor_entry(const struct cursor *c)
+{
+    const struct jentry *e = (const struct jentry *)(SEG(c->slot) + c->off);
+    if (c->off + sizeof *e > JOURNAL_SEGMENT_SIZE || e->magic != J_MAGIC ||
+        c->off + align8(sizeof *e + e->len) > JOURNAL_SEGMENT_SIZE || e->crc != crc32c(0, e->payload, e->len))
+        panic("journal entry damaged");
+    return e;
+}
+
+/* past an entry; a J_CHECKPOINT entry ends its segment */
+static void cursor_next(struct cursor *c, const struct jentry *e)
+{
+    if (e->type == J_CHECKPOINT) {
+        u64 number;
+        memcpy(&number, e->payload, sizeof number);
+        c->slot = (unsigned)(number % JOURNAL_SEGMENTS);
+        c->off = 0;
+    } else
+        c->off += align8(sizeof *e + e->len);
+}
 
 void boot_start_others(void);
 void boot_release_recorder(void);
@@ -654,7 +836,7 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         ring_open(&out_ring[k], SO_KERNEL_TIME, (u8)k);
         ring_open(&in_ring[k], (u8)k, SO_KERNEL_TIME);
     }
-    u64 off = 0;
+    struct cursor cur = {0, 0};
     memset(&st, 0, sizeof st);
     /* with a lineage disk every kernel runs the protocol module (spec section 10) */
     int disk = 0;
@@ -668,7 +850,17 @@ void executor_main(const struct so_bootinfo *bi, int cold)
     }
     if (cold) {
         memset((void *)JOURNAL_BASE, 0, 0x2000);
+        for (unsigned i = 0; i < JOURNAL_SEGMENTS; i++) {
+            CKPT(i)->valid = 0;
+            JHDR->number[i] = ~0ull;
+        }
+        JHDR->number[0] = 0;
+        JHDR->first[0] = 0;
         JHDR->magic = JHDR_MAGIC;
+        /* the first segment starts from the state of the cold boot */
+        replaying = 1;
+        checkpoint_save(0);
+        replaying = 0;
         for (unsigned k = 1; k < 3; k++)
             ring_sender_init(&out_ring[k]);
         self_status->state = SO_STATE_RUNNING;
@@ -677,21 +869,42 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         if (JHDR->magic != JHDR_MAGIC)
             panic("restart without a journal");
         self_status->state = SO_STATE_REPLAYING;
+        /* a move to the next segment that a halt cut short */
+        if (JHDR->switching) {
+            if (JHDR->count > JHDR->switching - 1) j_switch();
+            else JHDR->switching = 0;
+        }
         u64 target = self_status->published_index;
         u8 want[32], got[32];
         for (int i = 0; i < 32; i++)
             want[i] = self_status->published_hash[i];
+        /* the latest checkpoint at or before the published index whose
+           segment is still in place; a damaged one gives way to the one before */
+        int slot = -1;
+        for (unsigned i = 0; i < JOURNAL_SEGMENTS; i++)
+            if (checkpoint_usable(i, target) && (slot < 0 || CKPT(i)->index > CKPT(slot)->index)) slot = (int)i;
+        if (slot < 0)
+            panic("no checkpoint to replay from");
+        const struct jckpt *c = CKPT(slot);
+        u64 t0 = rdtsc();
         replaying = 1;
-        u64 n = 0;
+        wasm_replay_mode(1, 1);
+        memcpy(&st, c + 1, sizeof st);
+        wasm_checkpoint_load((const u8 *)(c + 1) + align8(sizeof st), c->bytes - align8(sizeof st));
+        if (JHDR->checkpointed < c->number) JHDR->checkpointed = c->number;
+        u64 from = c->index;
+        cur.slot = (unsigned)slot;
+        cur.off = 0;
+        u64 n = st.entries;
         while (n < target && n < JHDR->count) {
-            const struct jentry *e = entry_at(off);
-            if (e->magic != J_MAGIC || e->crc != crc32c(0, e->payload, e->len))
-                panic("journal entry damaged");
+            const struct jentry *e = cursor_entry(&cur);
             fold(e);
-            off += align8(sizeof *e + e->len);
+            if (e->type == J_CHECKPOINT) checkpoint_at(e);
+            cursor_next(&cur, e);
             n++;
         }
         replaying = 0;
+        u64 ms = (rdtsc() - t0) / machine_tsc_per_ms();
         state_hash(got);
         char hw[65], hg[65];
         hex32(want, hw);
@@ -699,8 +912,9 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         for (int i = 0; i < 32; i++)
             self_status->replay_hash[i] = got[i];
         self_status->replay_index = n;
-        kprintf("REPLAY kernel=time entries=%lu journal=%lu published=%s replayed=%s match=%s\n", n, JHDR->count, hw,
-                hg, (n == target && !memcmp(want, got, 32)) ? "yes" : "no");
+        kprintf("REPLAY kernel=time entries=%lu journal=%lu published=%s replayed=%s match=%s checkpoint=%lu "
+                "segment=%lu ms=%lu\n", n, JHDR->count, hw, hg, (n == target && !memcmp(want, got, 32)) ? "yes" : "no",
+                from, c->number, ms);
         for (unsigned k = 1; k < 3; k++)
             ring_sender_init(&out_ring[k]);
         self_status->state = SO_STATE_RUNNING;
@@ -710,15 +924,18 @@ void executor_main(const struct so_bootinfo *bi, int cold)
                 send_to(k, SO_TYPE_BOOT, 0, 0);
     }
     /* Recover a dispatch whose completion was not committed before the halt.
-       Inspect the entire committed tail, including entries past the published
-       hash, to avoid issuing a completion twice. Effects for unconsumed CPU-0
-       dispatches will run in the normal loop below. */
-    work_inflight = 0;
-    work_sequence = 0;
+       The folded state knows the dispatch in flight at the published index;
+       the committed tail past it is inspected too, to avoid issuing a
+       completion twice. Effects for unconsumed CPU-0 dispatches will run in
+       the normal loop below. */
+    work_inflight = st.pending.id != 0;
+    dispatch = st.pending;
+    work_sequence = st.pending.id ? st.pending.id : st.work_count[0] + st.work_count[1];
     completion_ready = 0;
-    u64 scan_off = 0, dispatch_index = 0, last_tick = st.ticks;
-    for (u64 i = 0; i < JHDR->count; i++) {
-        const struct jentry *e = entry_at(scan_off);
+    u64 dispatch_index = st.entries, last_tick = st.ticks;
+    struct cursor scan = cur;
+    for (u64 i = st.entries; i < JHDR->count; i++) {
+        const struct jentry *e = cursor_entry(&scan);
         if (e->type == J_TICK) last_tick = ((const struct j_tick *)(const void *)e->payload)->tick;
         if (e->type == J_WORK) {
             memcpy(&dispatch, e->payload, sizeof dispatch);
@@ -726,7 +943,7 @@ void executor_main(const struct so_bootinfo *bi, int cold)
             dispatch_index = i + 1;
             work_inflight = 1;
         } else if (e->type == J_RESULT) work_inflight = 0;
-        scan_off += align8(sizeof *e + e->len);
+        cursor_next(&scan, e);
     }
     if (work_inflight && dispatch.cpu == 0 && dispatch_index <= st.entries)
         execute_work(&dispatch);
@@ -736,6 +953,9 @@ void executor_main(const struct so_bootinfo *bi, int cold)
        records what the loader did with the marks */
     machine_init(cold && uefi_boot ? &boot_state : 0);
     machine_check_protocol();
+    /* requests the module still waits for after a restart wait here for
+       their answer or are given up (shared/machine/machinery.h) */
+    if (!cold) protocol_adopt_dispatched();
     boot_release_recorder();
 
     for (;;) {
@@ -743,13 +963,12 @@ void executor_main(const struct so_bootinfo *bi, int cold)
         int did = 0;
         while (st.entries < READ_ONCE(JHDR->count)) {
             barrier();
-            const struct jentry *e = entry_at(off);
-            if (e->magic != J_MAGIC || e->crc != crc32c(0, e->payload, e->len))
-                panic("journal entry damaged");
+            const struct jentry *e = cursor_entry(&cur);
             fold(e);
             publish();
+            if (e->type == J_CHECKPOINT) checkpoint_at(e);
             effects(e);
-            off += align8(sizeof *e + e->len);
+            cursor_next(&cur, e);
             did = 1;
         }
         if (!did)
@@ -825,6 +1044,7 @@ void recorder_main(void)
             WRITE_ONCE(halt_ack, 1);
             halt_forever();
         }
+        appended |= j_next_segment();
         appended |= record_module_snapshot(&snapshot_seen);
         u64 t = ctr->timer;
         while (seen_timer != t) {

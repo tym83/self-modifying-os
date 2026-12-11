@@ -362,3 +362,123 @@ void protocol_answer(u32 id, const u8 *p, u32 n) { (void)proto_call(4, 0, id, p,
 int protocol_running(void) { return proto_on; }
 /* the module in the image store does not match its GENESIS record */
 void protocol_close(void) { proto_on = 0; }
+
+/* ---- checkpoints of the journal (journal.c) ----
+   The state of both modules is their linear memory and size and what the
+   kernel owes them (the design: the stack pointer, the only mutable global,
+   is back at its initial value between calls). The protocol module is
+   opened at boot as before; a checkpoint then replaces its memory and debt. */
+struct ck_module {
+    u32 present, on, memory_bytes, limit;
+    u64 run, sequence, module_id;
+    u32 steps, mode;
+    i32 active;
+    u32 pad;
+};
+static u64 ck_align(u64 n) { return (n + 7) & ~7ull; }
+struct ck_op { u8 *dst; const u8 *src; u64 n; };
+
+static u64 ck_put(u8 *dst, u64 cap, u64 at, const void *p, u64 n)
+{
+    if (at + ck_align(n) > cap) panic("checkpoint does not fit its area");
+    memcpy(dst + at, p, n);
+    return at + ck_align(n);
+}
+
+static u64 ck_save(void *data)
+{
+    struct ck_op *o = data;
+    u64 cap = o->n, at = 0;
+    struct ck_module m;
+    uint32_t size = 0;
+    memset(&m, 0, sizeof m);
+    uint8_t *memory = proto_on ? proto.memory(proto.engine, &size) : 0;
+    if (memory) { m.present = 1; m.on = 1; m.memory_bytes = size; }
+    at = ck_put(o->dst, cap, at, &m, sizeof m);
+    if (memory) {
+        at = ck_put(o->dst, cap, at, &proto.debt, sizeof proto.debt);
+        at = ck_put(o->dst, cap, at, memory, size);
+    }
+    memset(&m, 0, sizeof m);
+    memory = job.host.engine ? job.host.memory(job.host.engine, &size) : 0;
+    if (memory) {
+        m.present = 1; m.memory_bytes = size; m.limit = job.limit; m.run = job.run; m.sequence = job.sequence;
+        m.module_id = job.module_id; m.steps = job.steps; m.mode = job.mode; m.active = job.active;
+    }
+    at = ck_put(o->dst, cap, at, &m, sizeof m);
+    if (memory) {
+        at = ck_put(o->dst, cap, at, &job.host.debt, sizeof job.host.debt);
+        at = ck_put(o->dst, cap, at, memory, size);
+    }
+    return at;
+}
+
+static u64 ck_take(const u8 *src, u64 n, u64 at, void *p, u64 len)
+{
+    if (at + ck_align(len) > n) panic("checkpoint shorter than its contents");
+    memcpy(p, src + at, len);
+    return at + ck_align(len);
+}
+
+static u64 ck_load(void *data)
+{
+    struct ck_op *o = data;
+    u64 at = 0;
+    struct ck_module m;
+    uint32_t size = 0;
+    at = ck_take(o->src, o->n, at, &m, sizeof m);
+    if (!m.present) proto_on = 0;
+    else {
+        if (!proto_on) panic("checkpoint holds a protocol module that did not open");
+        at = ck_take(o->src, o->n, at, &proto.debt, sizeof proto.debt);
+        if (job_resize(&proto, m.memory_bytes)) panic("checkpoint protocol memory size");
+        uint8_t *memory = proto.memory(proto.engine, &size);
+        if (!memory || size != m.memory_bytes) panic("checkpoint protocol memory mismatch");
+        at = ck_take(o->src, o->n, at, memory, size);
+    }
+    at = ck_take(o->src, o->n, at, &m, sizeof m);
+    job_close(&job.host);
+    memset(&job, 0, sizeof job);
+    if (m.present) {
+        const uint8_t *binary;
+        uint32_t binary_size;
+        if (job_binary(m.module_id, &binary, &binary_size)) panic("checkpoint module not in boot image");
+        job.limit = m.limit;
+        if (job_open(&job.host, job.limit, binary, binary_size)) panic("checkpoint module allocation");
+        if (job_resize(&job.host, m.memory_bytes)) panic("checkpoint module memory size");
+        at = ck_take(o->src, o->n, at, &job.host.debt, sizeof job.host.debt);
+        uint8_t *memory = job.host.memory(job.host.engine, &size);
+        if (!memory || size != m.memory_bytes) panic("checkpoint module memory mismatch");
+        at = ck_take(o->src, o->n, at, memory, size);
+        job.run = m.run; job.sequence = m.sequence; job.module_id = m.module_id;
+        job.steps = m.steps; job.mode = m.mode; job.active = m.active;
+    }
+    return at;
+}
+
+u64 wasm_checkpoint_save(u8 *dst, u64 cap)
+{
+    struct ck_op o = {dst, 0, cap};
+    irq_on();
+    u64 n = on_stack((u8 *)module_stack + 512 * 4096, ck_save, &o);
+    irq_off();
+    return n;
+}
+
+void wasm_checkpoint_load(const u8 *src, u64 n)
+{
+    struct ck_op o = {0, src, n};
+    irq_on();
+    (void)on_stack((u8 *)module_stack + 512 * 4096, ck_load, &o);
+    irq_off();
+}
+
+/* after a restart: the module's dispatched requests wait for an answer or
+   are given up by the machinery (shared/machine/machinery.h) */
+void protocol_adopt_dispatched(void)
+{
+    if (!proto_on) return;
+    for (unsigned i = 0; i < proto.debt.request_count; i++)
+        if (proto.debt.requests[i].state == REQUEST_DISPATCHED)
+            machine_adopt(proto.debt.requests[i].id, proto.debt.requests[i].operation);
+}
