@@ -335,21 +335,48 @@ def watch_weights(m, seen):
 
 # ---- scenario 15: three cycles (and the first full cycle) ------------------------
 
+# Time tasks are functions outside the closure of the protected areas over the
+# call graph (tools/checker/areas.py on the base tree): memset, memcpy, memcmp
+# and hex32 are inside it, so invariant 8 rejects every change of them.
+# Outside: memmove, strlen, strcmp, strncmp, strchr, strcpy (wasm_lib.c).
+# The Lisp tasks need no special primitive; fill-data needs %st8 and comes last.
+# Each kernel has eight tasks: three accepted rounds and spares for the rest.
+def _s15(mask, kind, file, fn, text):
+    return (mask, kind, file, fn, text)
+
+
+_T = "kernels/time/wasm_lib.c"
+_G = "kernels/graph/kernel.lisp"
+_ANOTHER = "write it another way"
 S15_TASKS = [
-    (1, "c", "kernels/time/lib.c", "memset", "memset stores one byte at a time; make it faster, same result"),
-    (2, "lisp", "kernels/graph/kernel.lisp", "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
-    (4, "lisp", "kernels/graph/kernel.lisp", "word-is", "word-is compares a word with a string; write it another way"),
-    (1, "c", "kernels/time/lib.c", "memcpy", "memcpy copies one byte at a time; make it faster, same result"),
-    (2, "lisp", "kernels/graph/kernel.lisp", "min2", "min2 returns the smaller of two numbers; write it another way"),
-    (4, "lisp", "kernels/graph/kernel.lisp", "fill-data", "fill-data writes the test bytes of a letter; write it another way"),
-    (1, "c", "kernels/time/lib.c", "memcmp", "memcmp compares one byte at a time; make it faster, same result"),
-    (2, "lisp", "kernels/graph/kernel.lisp", "split-words", "split-words splits a line into words; write it another way"),
-    (4, "lisp", "kernels/graph/kernel.lisp", "min2", "min2 returns the smaller of two numbers; write it another way"),
-    # spares, taken when a round of the same kernel is rejected
-    (1, "c", "kernels/time/lib.c", "hex32", "hex32 writes a hash as hex text; write it another way"),
-    (2, "lisp", "kernels/graph/kernel.lisp", "word-is", "word-is compares a word with a string; write it another way"),
-    (4, "lisp", "kernels/graph/kernel.lisp", "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
+    _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
+    _s15(2, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _ANOTHER),
+    _s15(4, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _ANOTHER),
+    _s15(1, "c", _T, "strlen", "strlen counts one byte at a time; make it faster, same result"),
+    _s15(2, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _ANOTHER),
+    _s15(4, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _ANOTHER),
+    _s15(1, "c", _T, "strcmp", "strcmp compares one byte at a time; " + _ANOTHER),
+    _s15(2, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
+    _s15(4, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _ANOTHER),
+    _s15(1, "c", _T, "strncmp", "strncmp compares at most n bytes; " + _ANOTHER),
+    _s15(2, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
+    _s15(4, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
+    # spares, taken when a round of the same kernel is rejected or aborted
+    _s15(1, "c", _T, "strchr", "strchr scans for a byte; " + _ANOTHER),
+    _s15(2, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
+    _s15(4, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
+    _s15(1, "c", _T, "strcpy", "strcpy copies one byte at a time; " + _ANOTHER),
+    _s15(2, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _ANOTHER),
+    _s15(4, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
+    _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
+    _s15(2, "lisp", _G, "split-words", "split-words splits a line into words; " + _ANOTHER),
+    _s15(4, "lisp", _G, "split-words", "split-words splits a line into words; " + _ANOTHER),
+    _s15(1, "c", _T, "strlen", "strlen counts one byte at a time; make it faster, same result"),
+    _s15(2, "lisp", _G, "fill-data", "fill-data writes the test bytes of a letter; " + _ANOTHER),
+    _s15(4, "lisp", _G, "fill-data", "fill-data writes the test bytes of a letter; " + _ANOTHER),
 ]
+S15_MIN_ACCEPTED = 3   # per kernel
+S15_MAX_DECIDED = 36   # hard cap of decided rounds (accepted, rejected or aborted)
 
 
 def scenario_15():
@@ -365,7 +392,7 @@ def scenario_15():
             got, _ = accepted_model_rounds(m, m.live_chain())
             per = {k: sum(1 for r in got if r["target"] == k) for k in (0, 1, 2)}
             decided = len(recs(m.live_chain(), "LIN_DECISION"))
-            return min(per.values()) >= 3 or decided >= len(tasks)
+            return min(per.values()) >= S15_MIN_ACCEPTED or decided >= S15_MAX_DECIDED
 
         m.until(progress, int(os.environ.get("M2_S15_HOURS", "72")) * 3600, "three cycles")
         chain = m.live_chain()
