@@ -557,7 +557,8 @@ static uint64_t machine_take(void)
 
 /* Operations 16..22 (the Lisp side, kernels/graph/kernel.lisp):
    16 start, 17 tick, 18 take a letter, 19 letter in, 20 letter sent,
-   21 letter not sent, 22 take the lead (argument: the standby). */
+   21 letter not sent, 22 take the lead (argument: the standby), 23 take a
+   planned lead, 24 is the leader deaf (it answers no forwarded request). */
 static uint64_t machine_work(unsigned operation, uint64_t argument)
 {
     switch (operation) {
@@ -569,6 +570,7 @@ static uint64_t machine_work(unsigned operation, uint64_t argument)
     case 21: ((struct machine_letter *)(uintptr_t)argument)->state = OUT_QUEUED; return 0;
     case 22: if (mach_available) (void)owner_take_lead((unsigned)argument); return 0;
     case 23: if (mach_available && !owner.ready) owner_take_planned(); return 0;
+    case 24: return (uint64_t)mach_leader_deaf();
     }
     return 1;
 }

@@ -703,12 +703,33 @@ enum { L_FREE = 0, L_NEW, L_MAIL, L_READY, L_FORWARDED, L_MODEL };
 struct mach_local {
     uint32_t state, id, op, arg, arg2, len, mail, sent_to;
     uint32_t mverdict; /* the witness's model: 0 did not review, 1 accepts, 2 rejects */
+    uint64_t sent_at;  /* mach_ticks when it went to the leader */
     uint8_t bytes[SO_LINEAGE_RECORD_SIZE];
 };
 static struct mach_local local[MACH_LOCAL];
 static uint8_t mach_scratch[sizeof(struct so_machine_header) + SO_LINEAGE_RECORD_SIZE + 64];
 
 static unsigned mach_leader(void) { return mach_ptable()->leader; }
+
+/* A request forwarded to the leader dies with the leader's memory: a leader
+   that halts, restarts, replays for a long time or drops it never answers.
+   Such a request is given up after MACH_FORWARD_TICKS with an I/O error, so
+   it leaves this kernel's request table and the module's debt instead of
+   filling both for good. A leader that has answered nothing for
+   MACH_DEAF_TICKS while requests waited is deaf: the kernel's silence rule
+   treats it as silent, and the successor replaces it (spec section 3). */
+#define MACH_FORWARD_TICKS (300u * SO_TICK_HZ)
+#define MACH_DEAF_TICKS (120u * SO_TICK_HZ)
+static uint64_t mach_ticks;  /* calls of mach_poll: one per timer tick */
+static uint64_t fwd_since;   /* the oldest request the leader owes since its last answer; 0 none */
+static unsigned fwd_leader;
+static int fwd_deaf;
+
+static int mach_leader_deaf(void) { return fwd_deaf && mach_leader() != MACH_SELF; }
+
+/* the answer of a request that cannot be carried out: the status, and the
+   size the operation's answer has */
+static void local_fail(struct mach_local *l, int32_t status);
 
 /* A request of this kernel's protocol module. 0 accepted, -11 queue full. */
 static int mach_submit(uint32_t id, uint32_t op, uint32_t arg, uint32_t arg2, const uint8_t *bytes, uint32_t len)
@@ -736,6 +757,42 @@ static void local_answer(struct mach_local *l, const uint8_t *ans, uint32_t n)
 #endif
     mach_answer(l->id, ans, n);
     l->state = L_FREE;
+}
+
+static void local_fail(struct mach_local *l, int32_t status)
+{
+    uint8_t ans[40];
+    mach_zero(ans, sizeof ans);
+    mach_copy(ans, &status, 4);
+    local_answer(l, ans, l->op == MOP_WRITE ? 40 : l->op == MOP_STOP || l->op == MOP_START ? 8 : 4);
+}
+
+/* An answer to a forwarded request came back (or, on time, went into the
+   journal): the request is done here, and the leader is not deaf. */
+static void mach_forget(uint32_t id)
+{
+    fwd_since = 0;
+    fwd_deaf = 0;
+    for (unsigned i = 0; i < MACH_LOCAL; i++)
+        if (local[i].state == L_FORWARDED && local[i].id == id) local[i].state = L_FREE;
+}
+
+/* A request the module still waits for although no request of this
+   instance carries it (time after a restart): it waits for its answer like
+   a forwarded one and is given up the same way. */
+static void mach_adopt(uint32_t id, uint32_t op)
+{
+    for (unsigned i = 0; i < MACH_LOCAL; i++) {
+        struct mach_local *l = &local[i];
+        if (l->state != L_FREE && l->id == id) return;
+    }
+    for (unsigned i = 0; i < MACH_LOCAL; i++) {
+        struct mach_local *l = &local[i];
+        if (l->state != L_FREE) continue;
+        mach_zero(l, sizeof *l);
+        l->id = id; l->op = op; l->state = L_FORWARDED; l->sent_to = mach_leader(); l->sent_at = mach_ticks;
+        return;
+    }
 }
 
 /* BUILD and CHECK records are completed here, through this kernel's own
@@ -828,6 +885,13 @@ static int local_mail_finish(struct mach_local *l)
 static int mach_poll(void)
 {
     int moved = 0;
+    mach_ticks++;
+    if (mach_leader() != fwd_leader) { fwd_leader = mach_leader(); fwd_since = 0; fwd_deaf = 0; }
+    if (fwd_since && !fwd_deaf && mach_leader() != MACH_SELF && mach_ticks - fwd_since > MACH_DEAF_TICKS) {
+        fwd_deaf = 1;
+        mach_print("MACHINE kernel=%s leader=%s deaf: no answer for %u s\n", mach_kname(MACH_SELF),
+                   mach_kname(mach_leader()), (unsigned)((mach_ticks - fwd_since) / SO_TICK_HZ));
+    }
 #ifdef MACH_TAKE_BY_POLL
     /* a kernel whose table page it can remap itself takes a planned lead
        here; graph's Lisp side does it first and asks (operation 23) */
@@ -863,6 +927,12 @@ static int mach_poll(void)
         }
         if (l->state == L_MAIL) moved |= local_mail_finish(l);
         if (l->state == L_FORWARDED && l->sent_to != mach_leader()) l->state = L_READY;
+        if (l->state == L_FORWARDED && mach_ticks - l->sent_at > MACH_FORWARD_TICKS) {
+            mach_print("MACHINE kernel=%s request %u op=%u to %s unanswered for %u s: given up\n",
+                       mach_kname(MACH_SELF), l->id, l->op, mach_kname(l->sent_to), MACH_FORWARD_TICKS / SO_TICK_HZ);
+            local_fail(l, -(int32_t)SO_LINEAGE_EIO);
+            moved = 1;
+        }
         if (l->state == L_READY) {
             unsigned lead = mach_leader();
             if (lead == MACH_SELF && owner.ready) {
@@ -876,9 +946,8 @@ static int mach_poll(void)
                 if (mach_send(lead, SO_TYPE_MACHINE_REQ, mach_scratch, (uint32_t)sizeof h + l->len) == 0) {
                     l->state = L_FORWARDED;
                     l->sent_to = lead;
-#ifdef MACH_FORGET_FORWARDED
-                    l->state = L_FREE;
-#endif
+                    l->sent_at = mach_ticks;
+                    if (!fwd_since) fwd_since = mach_ticks;
                 }
             }
             moved = 1;
@@ -917,6 +986,8 @@ static void mach_answered(const uint8_t *payload, uint32_t len)
     if (len < sizeof h) return;
     mach_copy(&h, payload, sizeof h);
     if (h.length != len - sizeof h || h.origin != MACH_SELF) return;
+    fwd_since = 0;
+    fwd_deaf = 0;
     for (unsigned i = 0; i < MACH_LOCAL; i++)
         if (local[i].state == L_FORWARDED && local[i].id == h.request) {
             local_answer(&local[i], payload + sizeof h, h.length);

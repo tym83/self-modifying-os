@@ -6,8 +6,9 @@
 
 #define MACH_SELF SO_KERNEL_TIME
 /* a forwarded request is answered by a journaled MACHINE_ANS letter that
-   the fold hands to the module; the effects side forgets it once sent */
-#define MACH_FORGET_FORWARDED 1
+   the fold hands to the module; the effects of that entry forget it here
+   (machine_forwarded_done), and one the leader never answers is given up
+   with an answer that goes through the journal like any other */
 #define MACH_TAKE_BY_POLL 1
 static const struct so_ptable *mach_ptable(void) { return ptable; }
 #define mach_print kprintf
@@ -92,6 +93,8 @@ void machine_poll(void)
     (void)mach_poll();
 }
 void machine_serve(const u8 *payload, u32 len) { mach_serve(payload, len); }
+void machine_forwarded_done(u32 id) { mach_forget(id); }
+void machine_adopt(u32 id, u32 op) { mach_adopt(id, op); }
 void machine_internal_answer(u32 op, const u8 *payload, u32 len) { internal_answer(op, payload, len); }
 /* the user's work (work.c): what time observed goes to the leader's journal */
 void machine_observe(u16 kind, const char *text, u32 n) { obs_note(kind, text, n); }

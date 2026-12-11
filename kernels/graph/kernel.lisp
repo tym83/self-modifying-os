@@ -434,12 +434,15 @@
   (ptable-follow)
   (let* ((k (node-d inbox 0)) (now (node-d probe 0)) (limit (* +silence-beats+ +tick-hz+))
          (w (%ld (status k +so-status-beat+)))
+         ;; a leader that beats but answers no forwarded request for long
+         ;; (the machinery's deaf rule) counts as silent: it is replaced
+         (deaf (and (= k (%ld8 (+ +ptable-copy+ +so-ptable-leader+))) (/= (wasm-work 24 0) 0)))
          (acts (list (act-free probe) (act-park (+ +p-inbox+ k) inbox))))
     (when (/= w (node-d inbox 7))
       (setf (node-d inbox 7) w)
       (setf (node-d inbox 8) now))
-    (let ((letter-ok (< (- now (node-d inbox 5)) limit))
-          (word-ok (< (- now (node-d inbox 8)) limit)))
+    (let ((letter-ok (and (not deaf) (< (- now (node-d inbox 5)) limit)))
+          (word-ok (and (not deaf) (< (- now (node-d inbox 8)) limit))))
       (%st (+ +hears-words+ (* 8 k)) (if (and (part-running k) (or letter-ok word-ok)) 1 0))
       (cond
         ((or letter-ok word-ok (not (part-running k)))
@@ -457,7 +460,8 @@
                   " word_age=" (- now (node-d inbox 8))
                   (:str (cond (empty " confirmation=skipped-third-partition-empty")
                               (q-alive " confirmation=third")
-                              (t " confirmation=skipped-third-silent"))))
+                              (t " confirmation=skipped-third-silent")))
+                  (:str (if deaf " leader=deaf" "")))
              (let ((t1 (new-agent +k-takeover+)))
                (setf (node-d t1 0) k)
                (setq acts (cons (act-connect +p-supervisor+ t1) acts))))))))
