@@ -38,7 +38,7 @@ def task(mask, patch, probation=20, limit=1800):
 class Machine(m1a.Machine):
     """A part-A machine whose lineage disk holds the protocol and tasks."""
 
-    def __init__(self, name, tasks, stall=None):
+    def __init__(self, name, tasks, stall=None, time_image=None):
         self.dir = os.path.join(BUILD, "m1b-run", name)
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir)
@@ -47,7 +47,7 @@ class Machine(m1a.Machine):
         shutil.rmtree(m1a.STORE, ignore_errors=True)
         self.disk = os.path.join(self.dir, "lineage.img")
         args = [sys.executable, os.path.join(ROOT, "tools", "mkdisk.py"), "lineage", self.disk,
-                "--image", "time=" + os.path.join(BUILD, "time.elf"),
+                "--image", "time=" + (time_image or os.path.join(BUILD, "time.elf")),
                 "--image", "graph=" + os.path.join(BUILD, "graph-g1.elf"),
                 "--image", "graphb=" + os.path.join(BUILD, "graphb-g1.elf"),
                 "--protocol", PROTOCOL, "--source-hash", m1a.tree_hash()]
@@ -304,6 +304,101 @@ def scenario_halted_leader():
               f"{'verifies' if problem is None else problem}")
 
 
+JSMALL_ENTRIES, SEGMENTS = 256, 3  # kernels/time/journal.c with JOURNAL_SMALL
+REPLAY_RX = (r"^REPLAY kernel=time entries=(\d+) journal=(\d+) published=([0-9a-f]{64}) replayed=([0-9a-f]{64}) "
+             r"match=(\w+) checkpoint=(\d+) segment=(\d+) ms=(\d+)")
+
+
+def scenario_journal():
+    """The time kernel's journal is bounded. With the small journal
+    (build/time-jsmall.elf) time wraps its segments many times; then time,
+    the leader, halts in the middle of a round; graph takes over and
+    restarts it; time replays from its latest checkpoint to the hash it
+    published, writes checkpoints again, and the round ends exactly once."""
+    m = Machine("journal", [task(4, "graph-rule")], time_image=os.path.join(BUILD, "time-jsmall.elf")).start()
+    cp_rx = r"^CHECKPOINT kernel=time segment=(\d+) index=(\d+) bytes=(\d+)"
+    try:
+        m.until(lambda: recs(m.live_chain(), "LIN_BUILD") and len(m.com[1].find(cp_rx)) >= 4 * SEGMENTS, 3600,
+                "the author's build after the journal wrapped four times")
+        before = m.com[1].find(cp_rx)
+        n1 = len(m.com[1].items)
+        m.send(1, "halt\r")
+        _, halted = m.com[1].wait(r"^HALT kernel=time index=(\d+) hash=([0-9a-f]{64})", 30, n1)
+        _, tk = m.com[2].wait(r"^TAKEOVER kernel=graph peer=time .*leader=graph", 180)
+        i_rp, rp = m.com[1].wait(REPLAY_RX, 600, n1)
+        m.until(lambda: recs(m.live_chain(), "LIN_PROBATION") or any(
+            r["decision"] != S["DECIDE_ACCEPT"] for r in recs(m.live_chain(), "LIN_DECISION")), 2 * 3600,
+                "the round's end")
+        m.com[1].wait(cp_rx, 300, i_rp or n1)
+        time.sleep(3)
+        after = [x for x in m.com[1].items[(i_rp or n1):] if re.search(cp_rx, x[1])]
+        full = [l for n in (1, 2, 3) for l in m.com[n].lines() if "PANIC" in l or "journal segment full" in l]
+    finally:
+        m.stop()
+    chain, problem = m.chain()
+    once, per = one_per_round(chain)
+    d = recs(chain, "LIN_DECISION")
+    wrapped = before and int(before[-1][1].group(1)) >= 4 * SEGMENTS
+    ok_replay = bool(halted and rp) and rp.group(5) == "yes" and rp.group(3) == rp.group(4) == halted.group(2) \
+        and int(rp.group(1)) == int(halted.group(1)) and int(rp.group(6)) > 0 \
+        and int(rp.group(1)) - int(rp.group(6)) <= 2 * JSMALL_ENTRIES + 64
+    ok = bool(wrapped and ok_replay and tk and after and not full and problem is None and once and len(d) == 1)
+    m0.report("journal: the bounded journal wraps, replay starts from the latest checkpoint and rounds go on", ok,
+              f"{len(before)} checkpoints before the halt, last {before and before[-1][1].group(0)} "
+              f"({SEGMENTS} segments of {JSMALL_ENTRIES} entries) | {halted and halted.group(0)} | "
+              f"{tk and tk.group(0)} | {rp and rp.group(0)} | checkpoints after the restart: {len(after)} | "
+              f"panics: {full[:2]} | decisions per round {per}; the round "
+              f"{'ended: ' + ('accepted' if d and d[0]['decision'] == S['DECIDE_ACCEPT'] else 'not accepted') if d else 'did not end'}; "
+              f"chain {'verifies' if problem is None else problem}")
+
+
+def scenario_deaf():
+    """A leader that beats but answers nothing is replaced (the stand's
+    scenario 15 lost the lead this way): time, the leader, stops serving the
+    machine requests of graph and graph-b ("deaf" on its console) and goes on
+    beating. Their forwarded requests are given up instead of filling the
+    request tables, the leader is judged deaf, the successor takes over and
+    restarts time, and the lead stays with the kernels that answer."""
+    m = Machine("deaf", []).start()
+    try:
+        m.com[2].wait(r"^PROTOCOL kernel=graph start rc=0", 900)
+        m.com[3].wait(r"^PROTOCOL kernel=graph-b start rc=0", 900)
+        time.sleep(60)
+        n = {k: len(m.com[k].items) for k in (1, 2, 3)}
+        m.send(1, "deaf\r")
+        _, deaf = m.com[1].wait(r"^DEAF kernel=time ", 30, n[1])
+        judged = {k: m.com[k].wait(r"^MACHINE kernel=\S+ leader=time deaf: no answer for (\d+) s", 600, n[k])[1]
+                  for k in (2, 3)}
+        tk = None
+        end = time.monotonic() + 300
+        while not tk and time.monotonic() < end:
+            for k in (2, 3):
+                hit = m.com[k].find(r"^TAKEOVER kernel=(\S+) peer=time gen=\d+ start rc=(\d+) leader=(\S+)")
+                if hit:
+                    tk = hit[-1][1]
+            time.sleep(2)
+        sil = [x[1].group(0) for k in (2, 3) for x in m.com[k].find(r"^SILENT kernel=\S+ peer=time .*leader=deaf")]
+        _, rp = m.com[1].wait(REPLAY_RX, 600, n[1])
+        time.sleep(90)
+        refused = {k: len([l for l in m.com[k].lines()[n[k]:] if "REFUSED" in l]) for k in (2, 3)}
+        given_up = [l for k in (2, 3) for l in m.com[k].lines()[n[k]:] if "unanswered for" in l and "given up" in l]
+        hb = {k: m.com[k].find(r"^HB kernel=\S+ t=\d+ .*hears=time,graph,graph-b")[-1:] for k in (2, 3)}
+    finally:
+        m.stop()
+    chain, problem = m.chain()
+    lead = recs(chain, "LIN_LEAD")
+    took = [r for r in lead if text(r) == "leader silent"]
+    ok = bool(deaf and all(judged.values()) and tk and tk.group(2) == "2" and sil and rp and rp.group(5) == "yes"
+              and took and took[-1]["author"] in (1, 2) and problem is None and chain[-1]["sum_leader"] in (1, 2)
+              and all(v < 50 for v in refused.values()) and all(hb.values()))
+    m0.report("deaf leader: a leader that beats but answers no request is replaced", ok,
+              f"{deaf and deaf.group(0)} | " + " | ".join(f"COM{k}: {v and v.group(0)}" for k, v in judged.items())
+              + f" | {sil[:1]} | {tk and tk.group(0)} | {rp and rp.group(0)} | lineage LEAD by "
+              f"{[NAMES[r['writer']] for r in took]}, leader now {NAMES[chain[-1]['sum_leader']] if chain else None} | "
+              f"REFUSED lines since 'deaf' {refused}; requests given up: {len(given_up)} | heartbeats after: "
+              f"{ {k: bool(v) for k, v in hb.items()} } | chain {'verifies' if problem is None else problem}")
+
+
 def scenario_substitute():
     """Check 21 with the protocol: the previous image is substituted on the
     disk while the new generation is on probation; the protocol's restore is
@@ -457,7 +552,7 @@ def main():
                   "24 letters of an unknown protocol version: the generation is rolled back"])),
               ("silent", scenario_silent_witness), ("halted", scenario_halted_leader),
               ("substitute", scenario_substitute), ("powercut", scenario_powercut),
-              ("dispute", scenario_dispute)]
+              ("dispute", scenario_dispute), ("journal", scenario_journal), ("deaf", scenario_deaf)]
     for name, fn in steps_:
         if not only or name in only:
             try:
