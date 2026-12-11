@@ -1,0 +1,131 @@
+# lib/kernel/paging.amae: the relations kernel's page tables, built in Amae
+# (docs/design/kernel.md 6.4, ADR-K2).
+#
+#   perform build_tables
+#
+# The kernel layer lists what this kernel may map in region "regions", one
+# KL_DESC_SIZE-byte descriptor per grant: base, length, rights and name. This
+# ritual writes four-level identity tables for exactly those grants into
+# region "page tables": writable only where the grant is, executable only in
+# the image's code, uncached for a device's registers, and the tables
+# themselves read-only. No grant names the local APIC or another partition,
+# so neither is mapped. When the soul on entry ends, the layer checks the
+# tables leaf by leaf and loads them; a leaf outside a grant stops the kernel.
+#
+# Every ritual declares its parameters durable: a parameter fades like any
+# variable, and these rituals run for more than fifty steps.
+#
+# The layout comes from notes written by load_layout (lib/kernel/letters.amae).
+
+# 1 when descriptor i of d is named by the hex of a name and its NUL.
+ritual desc_named d, i, hex
+    durable d = d
+    durable i = i
+    durable hex = hex
+    durable nb = bytes ((length of hex) / 2)
+    copy (length of nb) from d at (i * note "KL_DESC_SIZE" + note "KL_DESC_NAME") to nb at 0
+    give back ("" + nb) == hex
+end
+
+# A leaf at level 1 (4 KiB) or 2 (2 MiB) for address a.
+ritual map_one pt, a, level, entry
+    durable pt = pt
+    durable a = a
+    durable level = level
+    durable entry = entry
+    durable mask = 4503599627366400
+    durable t = 0
+    durable l = 4
+    while l > level
+        durable ix = (a shr (12 + 9 * (l - 1))) band 511
+        durable e = u64 (t + ix * 8) of pt
+        if (e band 1) == 0
+            durable c = note "tables next"
+            if c + 4096 > length of pt
+                give back 0
+            end
+            note "tables next" = c + 4096
+            fill pt at c with 0 for 4096
+            e = (note "tables base" + c) bor 3
+            put u64 e at (t + ix * 8) in pt
+        end
+        t = (e band mask) - note "tables base"
+        l = l - 1
+    end
+    put u64 (a bor entry) at (t + ((a shr (12 + 9 * (level - 1))) band 511) * 8) in pt
+    give back 1
+end
+
+ritual map_range pt, base, len, leaf
+    durable pt = pt
+    durable base = base
+    durable len = len
+    durable leaf = leaf
+    durable a = base
+    durable e = base + len
+    durable ok = 1
+    while a < e and ok
+        if (a band 2097151) == 0 and e - a >= 2097152
+            perform map_one with pt, a, 2, leaf bor 128 into ok
+            a = a + 2097152
+        else
+            perform map_one with pt, a, 1, leaf into ok
+            a = a + 4096
+        end
+    end
+    give back ok
+end
+
+# Builds the tables; gives back the number of grants mapped, or -1 when the
+# region "page tables" is too small for them.
+ritual build_tables
+    durable d = region "regions"
+    durable pt = region "page tables"
+    durable size = note "KL_DESC_SIZE"
+    durable count = (length of d) / size
+    durable i = 0
+    durable hit = 0
+    note "tables base" = -1
+    while i < count
+        perform desc_named with d, i, "70616765207461626c657300" into hit
+        if hit
+            note "tables base" = u64 (i * size + note "KL_DESC_BASE") of d
+        end
+        i = i + 1
+    end
+    note "tables next" = 4096
+    fill pt at 0 with 0 for 4096
+    durable mapped = 0
+    i = 0
+    while i < count
+        durable o = i * size
+        durable base = u64 (o + note "KL_DESC_BASE") of d
+        durable len = u64 (o + note "KL_DESC_LENGTH") of d
+        durable fl = u32 (o + note "KL_DESC_FLAGS") of d
+        durable skip = 0
+        perform desc_named with d, i, "726567696f6e7300" into skip
+        if (fl band note "PF_PORTS_FLAG") != 0 or (base band 4095) != 0 or (len band 4095) != 0
+            skip = 1
+        end
+        if not skip
+            durable leaf = 1
+            if (fl band note "PF_WRITE_FLAG") != 0 and base != note "tables base"
+                leaf = leaf bor 2
+            end
+            if (fl band note "PF_MMIO_FLAG") != 0
+                leaf = leaf bor 24
+            end
+            if (fl band note "PF_EXEC_FLAG") == 0
+                leaf = leaf bor (1 shl 63)
+            end
+            durable ok = 0
+            perform map_range with pt, base, len, leaf into ok
+            if not ok
+                give back -1
+            end
+            mapped = mapped + 1
+        end
+        i = i + 1
+    end
+    give back mapped
+end

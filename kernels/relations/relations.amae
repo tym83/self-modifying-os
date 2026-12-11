@@ -1,0 +1,229 @@
+# kernels/relations/relations.amae: the relations kernel, kernel 2 of the
+# operating system, in partition 3 (shared/spec.md section 5; Amae
+# docs/design/kernel.md 6.10 and rollout step 5).
+#
+#   tools/build-relations.sh GEN        build/relations-g<GEN>.elf
+#
+# The soul on entry builds the page tables, opens the status page and the
+# rings and announces the boot; when it ends the kernel layer loads the
+# tables and releases processor 1. heartbeat serves the rings on every timer
+# interrupt of processor 0 and once a second checks who it hears, writes the
+# status page and sends the heartbeat letters. Its letter to courier is what
+# keeps the beat word moving (kernel.md 6.5: the layer stamps the tick when
+# the soul named heartbeat sends). echo lives on processor 1 and writes
+# heartbeat a private letter every second; without one for two seconds
+# heartbeat stops, so a wedged processor 1 silences the kernel too.
+#
+# The runtime knows the soul that keeps the kernel alive by the name
+# "heartbeat"; kernel.md 6.10 calls that duty `heart`.
+
+written by "tym83"
+
+learn "kernel/letters.amae"
+learn "kernel/paging.amae"
+
+soul opening is on entry
+    perform load_layout
+    durable mapped = 0
+    perform build_tables into mapped
+    if mapped < 0
+        say "PAGING kernel=relations failed: region \"page tables\" is too small"
+        goodbye
+    end
+    durable boot = region "boot record"
+    durable gen = u32 (note "SO_BOOTINFO_GENERATION") of boot
+    durable status = region "status page"
+    if u32 0 of status != note "STATUS_MAGIC_LO" or u32 4 of status != note "STATUS_MAGIC_HI"
+        fill status at 0 with 0 for note "SIZEOF_SO_STATUS"
+        put u32 (note "STATUS_MAGIC_HI") at 4 in status
+        put u32 (note "STATUS_MAGIC_LO") at 0 in status
+    end
+    put u32 2 at note "SO_STATUS_KERNEL" in status
+    put u32 gen at note "SO_STATUS_GENERATION" in status
+    put u32 (note "STATE_RUNNING") at note "SO_STATUS_STATE" in status
+    perform ring_open with 0
+    perform ring_open with 1
+    durable cpus = ""
+    durable i = 0
+    while i < u32 (note "SO_BOOTINFO_NCPUS") of boot
+        if i > 0
+            cpus = cpus + ","
+        end
+        cpus = cpus + u32 (note "SO_BOOTINFO_APIC_IDS" + 4 * i) of boot
+        i = i + 1
+    end
+    durable base = u64 (note "SO_BOOTINFO_PART_BASE") of boot
+    durable why = "successor"
+    if u32 (note "SO_BOOTINFO_REASON") of boot == note "BOOT_BY_LEADER"
+        why = "leader"
+    end
+    say "PAGING kernel=relations grants=" + mapped + " tables=" + ((note "tables next") / 4096) + " pages"
+    say "BOOT kernel=relations gen=" + gen + " cpus=" + cpus + " mem=" + base + "-" + (base + u64 (note "SO_BOOTINFO_PART_SIZE") of boot) + " reason=" + why + " starter=" + (u32 (note "SO_BOOTINFO_STARTER") of boot) + " lang=amae"
+    durable cons = region "ring 0 to 2 consumer"
+    say "RESUME kernel=relations ring=time->relations last_seq=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of cons) + " epoch=" + (u32 (note "SO_RING_CONSUMER_EPOCH") of cons)
+end
+
+soul heartbeat
+    perform load_layout
+    meet courier
+    durable crc = bytes 0
+    perform crc_table into crc
+    durable gen = u32 (note "SO_BOOTINFO_GENERATION") of region "boot record"
+    durable status = region "status page"
+    durable hz = note "TICK_HZ"
+    durable limit = note "SILENCE_BEATS" * hz
+    durable k = 0
+    while k < 2
+        note ("letter at " + k) = -limit - 1
+        note ("word at " + k) = -limit - 1
+        note ("beat seen " + k) = 0
+        note ("hears of " + k) = 0
+        note ("sent " + k) = 0
+        note ("recv " + k) = 0
+        note ("data " + k) = 0
+        note ("data bad " + k) = 0
+        note ("stream " + k) = 0
+        note ("corrupt " + k) = 0
+        note ("full " + k) = 0
+        note ("pending " + k) = []
+        note ("booted " + k) = 0
+        k = k + 1
+    end
+    note "hears" = 4
+    note "upward" = []
+    perform ring_open with 0
+    perform ring_open with 1
+    durable second = 0
+    durable echo_seen = 0
+    durable quiet = 0
+    when interrupt "timer"
+        durable tick = interrupts "timer"
+        durable at_second = tick / hz
+        perform serve with crc, tick, gen
+        if at_second > second
+            second = at_second
+            while letters from echo > 0
+                receive from echo into said
+                echo_seen = at_second
+            end
+            if at_second - echo_seen > 2 and at_second > 3
+                if not quiet
+                    say "SILENT kernel=relations cpu=1 since=" + echo_seen
+                end
+                quiet = 1
+            else
+                quiet = 0
+                perform heartbeat_step with crc, tick, gen, status
+                send courier at_second
+            end
+        end
+    end
+end
+
+# Every tick: each ring in, each ring out.
+ritual serve crc, tick, gen
+    durable crc = crc
+    durable tick = tick
+    durable gen = gen
+    durable k = 0
+    while k < 2
+        durable got = 0
+        perform drain with crc, k, tick, gen into got
+        durable room = 0
+        perform sender_service with k into room
+        perform flush with crc, k, gen
+        k = k + 1
+    end
+end
+
+# Who this kernel hears (section 3): a heartbeat letter or a change of the
+# status page's beat word within SILENCE_BEATS seconds.
+ritual hears_now tick
+    durable tick = tick
+    durable limit = note "SILENCE_BEATS" * note "TICK_HZ"
+    durable hears = 4
+    durable k = 0
+    while k < 2
+        durable beat = u64 (note "SO_STATUS_BEAT") of region ("status page " + k)
+        if beat != note ("beat seen " + k)
+            note ("beat seen " + k) = beat
+            note ("word at " + k) = tick
+        end
+        durable st = 0
+        perform partition_state with k into st
+        durable alive = tick - note ("letter at " + k) < limit or tick - note ("word at " + k) < limit
+        if st == note "PART_RUNNING" and alive
+            hears = hears bor (1 shl k)
+        end
+        k = k + 1
+    end
+    give back hears
+end
+
+# Once a second (section 3): who is heard, the status page, a heartbeat to
+# every running kernel and, the first time, the boot letter.
+ritual heartbeat_step crc, tick, gen, status
+    durable crc = crc
+    durable tick = tick
+    durable gen = gen
+    durable status = status
+    durable hears = 4
+    perform hears_now with tick into hears
+    note "hears" = hears
+    put u32 hears at note "SO_STATUS_HEARS" in status
+    durable hb = bytes note "SIZEOF_SO_HEARTBEAT"
+    durable mine = u64 (note "SO_STATUS_BEAT") of status
+    put u64 mine at note "SO_HEARTBEAT_BEAT" in hb
+    put u32 hears at note "SO_HEARTBEAT_HEARS" in hb
+    put u32 gen at note "SO_HEARTBEAT_GENERATION" in hb
+    durable k = 0
+    while k < 2
+        durable st = 0
+        perform partition_state with k into st
+        if st == note "PART_RUNNING"
+            if note ("booted " + k) == 0
+                note ("booted " + k) = 1
+                perform queue with k, note "LETTER_KIND_SYSTEM", note "TYPE_BOOT", bytes 0
+            end
+            perform queue with k, note "LETTER_KIND_SYSTEM", note "TYPE_HEARTBEAT", hb
+            perform flush with crc, k, gen
+        else
+            note ("booted " + k) = 0
+        end
+        k = k + 1
+    end
+    durable names = ""
+    k = 0
+    while k < 3
+        if (hears band (1 shl k)) != 0
+            durable who = ""
+            perform kernel_name with k into who
+            if names != ""
+                names = names + ","
+            end
+            names = names + who
+        end
+        k = k + 1
+    end
+    durable t = tick / note "TICK_HZ"
+    say "HB kernel=relations t=" + t + " beat=" + mine + " hears=" + names
+    say "STAT kernel=relations t=" + t + " recv_time=" + note "recv 0" + " sent_time=" + note "sent 0" + " stream_time=" + note "stream 0" + " seq_time=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 0 to 2 consumer") + " recv_graph=" + note "recv 1" + " sent_graph=" + note "sent 1" + " seq_graph=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 1 to 2 consumer") + " full_time=" + note "full 0" + " full_graph=" + note "full 1"
+end
+
+soul courier
+    meet heartbeat
+    durable beats = 0
+    while 1
+        receive from heartbeat into beat
+        beats = beats + 1
+    end
+end
+
+soul echo is on cpu 1
+    durable n = 0
+    while 1
+        wait 1 seconds
+        n = n + 1
+        send heartbeat n
+    end
+end
