@@ -30,6 +30,10 @@ export LC_ALL=C TZ=UTC
 W=build/relations
 G=$W/g$GEN
 mkdir -p "$W" "$G" "$(dirname "$OUT")"
+# make -j builds g1 and g2 at once; they share the pinned copy and the
+# kernel layer's objects in $W, so one build at a time
+exec 9>"$W/.lock"
+flock 9
 
 # ---- the pinned copy
 lock() { awk -v n="$1" '$1 == n { print $4 }' tools/amae.lock; }
