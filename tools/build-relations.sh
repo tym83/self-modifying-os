@@ -109,5 +109,6 @@ ${CC:-cc} -nostdlib -no-pie -static -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecsta
 # the symbol map next to the image, address and name, as lispc writes one for
 # graph: tools/check_inv2.py and the build service read it
 nm --defined-only "$OUT" | awk 'NF == 3 { print $1, $3 }' | sort > "$OUT.map"
-tools/check-inv2.sh "$OUT"
+# an image that fails invariant 2 is not left behind for make to take as built
+tools/check-inv2.sh "$OUT" || { rm -f "$OUT"; exit 1; }
 sha256sum "$OUT"
