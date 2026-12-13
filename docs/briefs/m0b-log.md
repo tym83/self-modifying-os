@@ -100,6 +100,62 @@
   either relations is exempt from leading and the scenarios use graph and
   time only, or the leader budget is relaxed for it.
 
+## 2026-12-13 — stage 1: the protocol module of milestone 1B in the relations kernel
+
+### What was done
+- The module host prints a `STEP kernel=relations n= event= fuel= ms=` line
+  per `amae_step` and `MACHINE` lines for each forwarded, answered and
+  refused machine request. Pieces of a letter between the two worlds are
+  1536 bytes.
+- `M0B_ONLY=speed python3 tests/m0b.py` boots the milestone-1B lineage
+  (`build/protocol.wasm`, no tasks) and judges every step by the 1.25 s of
+  Amae's `docs/design/kernel.md` 8.2.
+
+### Measured on the stand
+- An m1b reject run (2026-12-11, `build/m1b-run/reject`) never came to a
+  round with the relations kernel taking part. Loading the 602,407-byte
+  protocol module took 234 s. The module's lineage reads were forwarded to
+  time and answered (`MACHINE kernel=relations answer request=N op=2
+  length=2052`), but every answer reached the module more than 30 s after it
+  asked, so the module asked again each time (`REQUEST ... head unanswered
+  after 30 s, reading the lineage again`). Unanswered requests piled up in
+  the debt until `wasm_host_import` refused every new one with -11 (545
+  times before the run timed out).
+- The speed scenario measures why:
+
+      PASS speed 1 the protocol module loads and starts: PROTOCOL kernel=relations loaded bytes=602407 in 238 s | PROTOCOL kernel=relations start rc=0 bytes=602407
+      FAIL speed 2 every amae_step within 1.25 s: 157 steps in 25 min; start event fuel=15754713 ms=284093; later steps: median fuel=323020 max=[1052789] median ms=5733 max=[19885]; 58549 wasm instructions/s through the host; protocol lines: graph 5, relations 39
+
+  The start event alone takes 15.8 million instructions and 284 s.
+
+### Failed and why
+- A step of the protocol module costs 320,000 to 1,050,000 wasm instructions
+  (a timer event about 320,000, an answer event about 1,050,000), and
+  lib/wasm.amae runs about 58,000 a second in the kernel under TCG, so a
+  step takes 5.5 to 18 s. The design allows 1.25 s. The host's copies of
+  the module's 2 MiB memory are not the main cost by estimate: a pass of
+  200,000 instructions takes about 3.4 s, and a few copies of 2 MiB per pass
+  take milliseconds even under TCG (not measured separately). Under TCG the
+  protocol module therefore cannot play its part in the relations kernel,
+  and the m1b scenarios with relations in partition 3 cannot pass; the
+  m1a scenarios, whose fixtures cost little per step, do (2026-12-11).
+- Stage 1 is therefore not green: m0 and m05 pass, m1a passes except check
+  7 (request 4), and m1b fails on speed (request 5). Stage 2 was not
+  started, as the brief orders.
+
+### Open questions
+- Which side gives: the interpreter (request 5), a lighter protocol step
+  (the protocol could keep its view smaller or split a tick across several
+  events), or a TCG-specific budget for the relations kernel. With KVM the
+  hosted rate (818,000 a second) would make a timer step about 0.4 s and an
+  answer step about 1.3 s, inside or at the budget, but the stand has no
+  `/dev/kvm`.
+- A language model inside the relations kernel (out of scope here) is
+  blocked by the same rate: at 58,000 instructions a second an interpreted
+  model would be thousands of times too slow; it would need native code
+  through the kernel layer, which ADR-K1 rules out for decisions but not
+  necessarily for arithmetic.
+
 ## Requests to Amae
 
 1. **No path from Amae to the handoff.** `pf_machine` answers -38, and
@@ -133,3 +189,11 @@
    to print which comparison failed (the address, the magic or the version
    it read), so the cause can be found; and then a start that works after a
    previous run in the same partition.
+5. **The interpreter is too slow for the protocol module under TCG.**
+   Reproducer: on this repository, on the stand, `M0B_ONLY=speed python3
+   tests/m0b.py`: STEP lines on COM3 of `build/m1b-run/m0b-speed` show about
+   58,000 wasm instructions a second and 5.5 to 18 s per `amae_step` of
+   `build/protocol.wasm`; loading the module takes 238 s. Needed: about ten
+   times the rate in the kernel under TCG (for example a dispatch that does not
+   run one Amae statement per wasm instruction), or a statement from Amae of the rate the design can reach,
+   so the operating system can size the protocol's step to it.
