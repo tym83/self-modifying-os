@@ -146,8 +146,10 @@ ritual host_resume st, fuel
     durable left = fuel
     durable v = 0
     while 1
+        durable had = left
         perform wasm_run with m, inst, left into inst
         perform wasm_fuel with inst into left
+        s["used"] = s["used"] + (had - left)
         perform wasm_status with inst into status
         if status != 2
             s["inst"] = inst
@@ -192,6 +194,9 @@ ritual host_import st, mem, op, args
     end
     perform wasm_host_import with s["debt"], mem, op, a, 0 into r
     s["debt"] = r[2]
+    if op >= 2 and op <= 5 and r[1] != 0
+        say "MACHINE kernel=relations import op=" + op + " refused " + r[1]
+    end
     if op >= 2 and op <= 5 and r[1] == 0
         # the request as the machinery needs it: id, op, arguments, bytes
         durable q = {"id": a[1], "op": op, "arg": 0, "arg2": 0, "bytes": bytes 0, "state": "new", "sent_at": 0, "to": -1, "mail": 0}
@@ -218,7 +223,7 @@ end
 # it runs.
 ritual host_open self_id
     durable me_ = self_id
-    durable s = {"on": 0, "answers": [], "incoming": [], "requests": [], "out": [], "deaf": 0, "since": 0, "fwd_leader": -1, "mail_next": 0, "ev": bytes 0, "steps": 0, "hears": 1 shl self_id}
+    durable s = {"on": 0, "answers": [], "incoming": [], "requests": [], "out": [], "deaf": 0, "since": 0, "fwd_leader": -1, "mail_next": 0, "ev": bytes 0, "steps": 0, "used": 0, "hears": 1 shl self_id}
     durable t = region "partition table"
     durable base = -1
     durable size = 0
@@ -308,6 +313,8 @@ ritual host_step st, fuel
     durable s = st
     durable fuel = fuel
     durable e = s["ev"]
+    durable began = now
+    durable used = s["used"]
     durable f = 0
     durable r = []
     perform host_export with s["m"], "616d61655f616c6c6f63" into f
@@ -349,6 +356,8 @@ ritual host_step st, fuel
         give back s
     end
     s["steps"] = s["steps"] + 1
+    # the cost of one event, for the interpreter's budget (kernel.md 8.2)
+    say "STEP kernel=relations n=" + s["steps"] + " event=" + (u32 0 of e) + " fuel=" + (s["used"] - used) + " ms=" + whole of ((now - began) * 1000)
     if result >= 2 and result < 256
         say "PROTOCOL kernel=relations error result=" + result
         s["on"] = 0
@@ -496,6 +505,7 @@ ritual host_letter st, sender, lk, type, payload
         give back s
     end
     if type == note "TYPE_MACHINE_ANS" and origin == 2
+        say "MACHINE kernel=relations answer request=" + id + " op=" + op + " length=" + n
         s["since"] = 0
         s["deaf"] = 0
         durable reqs = s["requests"]
@@ -726,6 +736,9 @@ ritual host_poll st, tk
                 durable out = s["out"]
                 put [lead, note "LETTER_KIND_SYSTEM", note "TYPE_MACHINE_REQ", p] into out
                 s["out"] = out
+                durable ln3 = ""
+                perform kernel_name with lead into ln3
+                say "MACHINE kernel=relations forward request=" + q["id"] + " op=" + q["op"] + " to=" + ln3
                 reqs[i]["state"] = "forwarded"
                 reqs[i]["to"] = lead
                 reqs[i]["sent_at"] = tk

@@ -172,7 +172,7 @@ ritual host_exchange tick, quiet
     while j <= length of up and j <= 8
         durable r = up[j]
         durable n = length of r[4]
-        durable head_ = 2048
+        durable head_ = 1536
         if n < head_
             head_ = n
         end
@@ -182,8 +182,8 @@ ritual host_exchange tick, quiet
         durable at = head_
         while at < n
             durable k = n - at
-            if k > 2048
-                k = 2048
+            if k > 1536
+                k = 1536
             end
             durable c2 = bytes k
             copy k from r[4] at at to c2 at 0
@@ -324,7 +324,7 @@ soul host is on cpu 1
         while i <= length of st["out"]
             durable r = st["out"][i]
             durable n = length of r[4]
-            durable head_ = 2048
+            durable head_ = 1536
             if n < head_
                 head_ = n
             end
@@ -334,8 +334,8 @@ soul host is on cpu 1
             durable at = head_
             while at < n
                 durable k = n - at
-                if k > 2048
-                    k = 2048
+                if k > 1536
+                    k = 1536
                 end
                 durable c2 = bytes k
                 copy k from r[4] at at to c2 at 0

@@ -13,6 +13,15 @@ Scenarios:
          SILENT line (the join test of Amae's tests/kernel/join.py, on this
          repository's machine).
 
+  restart  a relations generation started by the leader boots (the lead
+           fixture until graph starts relations generation 2).
+
+  speed  the protocol module of milestone 1B (build/protocol.wasm) in the
+         relations kernel's interpreter, without tasks: the time to load
+         it, and the fuel and the time of each amae_step from the STEP
+         lines, judged by the 1.25 s a step may take (Amae's
+         docs/design/kernel.md 8.2).
+
 Every verdict rests on the serial logs and on guest memory read over QMP.
 """
 import os
@@ -196,10 +205,40 @@ def scenario_restart():
         m.stop()
 
 
+def scenario_speed(minutes=int(os.environ.get("M0B_SPEED_MINUTES", "40"))):
+    import m1b
+    m = m1b.Machine("m0b-speed", []).start()
+    try:
+        loaded = line(m.com[3].wait(r"^PROTOCOL kernel=relations loaded bytes=\d+ in \d+ s", 1800))
+        started = line(m.com[3].wait(r"^PROTOCOL kernel=relations start rc=0", 1800))
+        m0.report("speed 1 the protocol module loads and starts", bool(loaded and started), f"{loaded} | {started}")
+        end = time.monotonic() + minutes * 60
+        while time.monotonic() < end:
+            time.sleep(30)
+        steps = [re.match(r"^STEP kernel=relations n=(\d+) event=(\d+) fuel=(\d+) ms=(\d+)", l)
+                 for l in m.com[3].lines()]
+        steps = [(int(x.group(2)), int(x.group(3)), int(x.group(4))) for x in steps if x]
+        later = steps[1:]  # the start event is its own case
+        fuel = sorted(f for _, f, _ in later)
+        ms = sorted(t for _, _, t in later)
+        rate = sum(fuel) / max(1, sum(ms)) * 1000
+        med = lambda v: v[len(v) // 2] if v else None  # noqa: E731
+        graph = [l for l in m.com[2].lines() if l.startswith("PROTOCOL kernel=graph says")]
+        relations = [l for l in m.com[3].lines() if l.startswith("PROTOCOL kernel=relations says")]
+        detail = (f"{len(steps)} steps in {minutes} min; start event fuel={steps[0][1] if steps else None} "
+                  f"ms={steps[0][2] if steps else None}; later steps: median fuel={med(fuel)} max={fuel[-1:]} "
+                  f"median ms={med(ms)} max={ms[-1:]}; {rate:.0f} wasm instructions/s through the host; "
+                  f"protocol lines: graph {len(graph)}, relations {len(relations)}")
+        m0.report("speed 2 every amae_step within 1.25 s", bool(later) and ms[-1] <= 1250, detail)
+    finally:
+        m.stop()
+
+
 def main():
     only = [x for x in os.environ.get("M0B_ONLY", "").split(",") if x]
     os.makedirs(os.path.join(BUILD, "m1a-run"), exist_ok=True)
-    for name, fn in (("join", scenario_join), ("restart", scenario_restart)):
+    for name, fn in (("join", scenario_join), ("restart", scenario_restart),
+                     ("speed", scenario_speed)):
         if not only or name in only:
             try:
                 fn()
