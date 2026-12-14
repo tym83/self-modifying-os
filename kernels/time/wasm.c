@@ -228,6 +228,27 @@ void wasm_check(void)
 static struct amae_host proto;
 static struct time_module proto_module;
 static int proto_on;
+/* A protocol module that traps (it ran out of memory, or any other fault of
+   spec section 6), returns an error or ends is started again cold: the
+   lineage, which it reads again, is its state (design 6.18), and a
+   snapshot of a module that ran out of memory would only run out again.
+   At most PROTO_RESTARTS restarts in any PROTO_WINDOW of event time; past
+   that the module stays down until the window has passed, and while it is
+   down time serves no other kernel's machine requests (journal.c), so a
+   time that leads is judged deaf and replaced (shared/machine/machinery.h).
+   All of it follows the journal's clock and sits in the checkpoints, so a
+   replay restarts at the same entries. */
+#define PROTO_RESTARTS 3
+#define PROTO_WINDOW (3600ull * 1000000000ull)
+static const u8 *proto_bytes;
+static u32 proto_length;
+static struct {
+    u32 total;      /* restarts so far; the next start's run count */
+    u32 in_window;  /* restarts since window */
+    u32 down;       /* the module failed and waits for the window to pass */
+    u32 inject;     /* "ptrap" on the console: the next step faults */
+    u64 window;     /* event time the window began */
+} proto_life;
 struct proto_letter_out proto_out[SO_MODULE_QUEUE];
 unsigned proto_nout;
 struct proto_request_out proto_req[SO_MODULE_QUEUE];
@@ -246,8 +267,12 @@ struct proto_op { unsigned op; u64 now; u32 a; const u8 *p; u32 n; };
 static u64 proto_open(const u8 *bytes, u32 length, u64 now)
 {
     struct time_module *m = &proto_module;
+    if (m->runtime) m3_FreeRuntime(m->runtime);
+    if (m->environment) m3_FreeEnvironment(m->environment);
     memset(&proto, 0, sizeof proto);
     memset(m, 0, sizeof *m);
+    proto_bytes = bytes;
+    proto_length = length;
     proto.engine = m; proto.memory = host_memory; proto.call = host_call; proto.console = proto_console;
     proto.service = 1;
     m->environment = m3_NewEnvironment();
@@ -268,7 +293,7 @@ static u64 proto_open(const u8 *bytes, u32 length, u64 now)
     memcpy(event, &header, sizeof header); memcpy(event + 16, &prefix, sizeof prefix);
     unsigned length2 = job_string(event, 24, "protocol");
     length2 = job_string(event, length2, "0");
-    struct so_event_start_tail tail = {0, SO_AMAE_DEFAULT_BUDGET, SO_PROTOCOL_PAGES,
+    struct so_event_start_tail tail = {proto_life.total, SO_AMAE_DEFAULT_BUDGET, SO_PROTOCOL_PAGES,
         SO_AMAE_ABSENCE_NS, UINT64_C(0x5e1f05), 0, 3};
     memcpy(event + length2, &tail, sizeof tail); length2 += sizeof tail;
     length2 = job_string(event, length2, "AMAE_CLOCK"); length2 = job_string(event, length2, "monotonic");
@@ -282,29 +307,59 @@ static u64 proto_open(const u8 *bytes, u32 length, u64 now)
     return 0;
 }
 
+/* The module failed at event time `now`: start it again now, or later. */
+static void proto_failed(u64 now)
+{
+    proto_on = 0;
+    if (now - proto_life.window >= PROTO_WINDOW || !proto_life.window) {
+        proto_life.window = now ? now : 1;
+        proto_life.in_window = 0;
+    }
+    if (proto_life.in_window >= PROTO_RESTARTS) {
+        proto_life.down = 1;
+        if (!module_replay)
+            kprintf("PROTOCOL kernel=time down: %u restarts within %lu s, the next start at t=%lu s; "
+                    "machine requests of the other kernels are not served meanwhile\n",
+                    proto_life.in_window, PROTO_WINDOW / 1000000000ull,
+                    (proto_life.window + PROTO_WINDOW) / 1000000000ull);
+        return;
+    }
+    proto_life.down = 0;
+    proto_life.in_window++;
+    proto_life.total++;
+    int rc = proto_open(proto_bytes, proto_length, now);
+    if (!module_replay)
+        kprintf("PROTOCOL kernel=time restart=%u cold from the lineage rc=%d\n", proto_life.total, rc);
+    if (rc) { proto_on = 0; proto_life.down = 1; }
+}
+
 static u64 proto_step(u64 now)
 {
     proto_nout = 0;
     proto_nreq = 0;
+    if (proto_life.down && proto_bytes && now - proto_life.window >= PROTO_WINDOW) proto_failed(now);
     if (!proto_on) return 0;
     if (now < proto.debt.now) now = proto.debt.now;
     for (unsigned n = 0; n < 32; n++) {
         uint32_t result = 0;
         int ran;
         proto.hears = module_hears & 7;
-        ran = amae_poll(&proto, now, &result);
-        if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE)) {
-            if (!module_replay) kprintf("PROTOCOL kernel=time error result=%u\n", result);
-            proto_on = 0;
-            break;
-        }
-        if (result >= SO_AMAE_EXIT_BASE) {
-            if (!module_replay) kprintf("PROTOCOL kernel=time exit=%u\n", result - SO_AMAE_EXIT_BASE);
-            proto_on = 0;
+        if (proto_life.inject) {
+            /* the test of recovery: the step faults as a trap would */
+            proto_life.inject = 0;
+            ran = -1;
+        } else ran = amae_poll(&proto, now, &result);
+        if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE) || result >= SO_AMAE_EXIT_BASE) {
+            if (!module_replay) {
+                if (result >= SO_AMAE_EXIT_BASE) kprintf("PROTOCOL kernel=time exit=%u\n", result - SO_AMAE_EXIT_BASE);
+                else kprintf("PROTOCOL kernel=time error result=%u%s\n", result, ran < 0 ? " trap" : "");
+            }
+            proto_failed(now);
             break;
         }
         if (!ran) break;
     }
+    if (!proto_on) return 0;
     struct so_module_debt *d = &proto.debt;
     for (unsigned i = 0; i < d->out_count; i++) {
         struct proto_letter_out *o = &proto_out[proto_nout++];
@@ -360,8 +415,12 @@ void protocol_step(u64 now) { (void)proto_call(2, now, 0, 0, 0); }
 void protocol_letter(u32 src, const u8 *p, u32 n) { (void)proto_call(3, 0, src, p, n); }
 void protocol_answer(u32 id, const u8 *p, u32 n) { (void)proto_call(4, 0, id, p, n); }
 int protocol_running(void) { return proto_on; }
+/* the module was opened but is down: time answers no other kernel's request */
+int protocol_down(void) { return proto_bytes && !proto_on; }
+/* "ptrap" on the console, folded from the journal */
+void protocol_inject_fault(void) { if (proto_on) proto_life.inject = 1; }
 /* the module in the image store does not match its GENESIS record */
-void protocol_close(void) { proto_on = 0; }
+void protocol_close(void) { proto_on = 0; proto_bytes = 0; }
 
 /* ---- checkpoints of the journal (journal.c) ----
    The state of both modules is their linear memory and size and what the
@@ -394,6 +453,9 @@ static u64 ck_save(void *data)
     memset(&m, 0, sizeof m);
     uint8_t *memory = proto_on ? proto.memory(proto.engine, &size) : 0;
     if (memory) { m.present = 1; m.on = 1; m.memory_bytes = size; }
+    /* the restarts of the protocol module (proto_failed) */
+    m.run = proto_life.total; m.steps = proto_life.in_window; m.mode = proto_life.down;
+    m.sequence = proto_life.window;
     at = ck_put(o->dst, cap, at, &m, sizeof m);
     if (memory) {
         at = ck_put(o->dst, cap, at, &proto.debt, sizeof proto.debt);
@@ -427,6 +489,8 @@ static u64 ck_load(void *data)
     struct ck_module m;
     uint32_t size = 0;
     at = ck_take(o->src, o->n, at, &m, sizeof m);
+    proto_life.total = (u32)m.run; proto_life.in_window = m.steps; proto_life.down = m.mode;
+    proto_life.window = m.sequence; proto_life.inject = 0;
     if (!m.present) proto_on = 0;
     else {
         if (!proto_on) panic("checkpoint holds a protocol module that did not open");

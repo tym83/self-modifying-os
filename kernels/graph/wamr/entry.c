@@ -263,6 +263,20 @@ static struct machine_letter machine_out[MACHINE_OUT];
 static struct amae_host proto;
 static struct graph_module proto_module;
 static int proto_on;
+/* A protocol module that traps (it ran out of memory, or any other fault of
+   spec section 6), returns an error or ends is started again cold: the
+   lineage, which it reads again, is its state (design 6.18), and a
+   snapshot of a module that ran out of memory would only run out again.
+   At most PROTO_RESTARTS restarts in any PROTO_WINDOW; past that the module
+   stays down until the window has passed, and while it is down this kernel
+   serves no other kernel's machine requests, so a leader without a
+   protocol is judged deaf and replaced (shared/machine/machinery.h). */
+#define PROTO_RESTARTS 3
+#define PROTO_WINDOW (3600ull * 1000000000ull)
+static struct {
+    uint32_t total, in_window, down, inject, opened;
+    uint64_t window;
+} proto_life;
 
 static int machine_queue(unsigned to, unsigned kind, unsigned type, const void *p, uint32_t len)
 {
@@ -443,8 +457,13 @@ static uint64_t protocol_open(uint64_t now)
         if (t->images[i].kernel == (uint8_t)SO_IMAGE_PROTOCOL) im = &t->images[i];
     if (!mach_available || !im) return 0;
     struct graph_module *m = &proto_module;
+    if (m->env) wasm_runtime_destroy_exec_env(m->env);
+    if (m->instance) wasm_runtime_deinstantiate(m->instance);
+    if (m->module) wasm_runtime_unload(m->module);
+    if (m->bytes) os_free(m->bytes);
     memset(&proto, 0, sizeof proto);
     memset(m, 0, sizeof *m);
+    proto_life.opened = 1;
     proto.engine = m; proto.memory = host_memory; proto.call = host_call; proto.console = proto_console;
     proto.service = 1;
     m->bytes = os_malloc((unsigned)im->size);
@@ -470,7 +489,7 @@ static uint64_t protocol_open(uint64_t now)
     memcpy(event, &header, sizeof header); memcpy(event + 16, &prefix, sizeof prefix);
     unsigned length = job_string(event, 24, "protocol");
     length = job_string(event, length, graph_host->kernel == 1 ? "1" : "2");
-    struct so_event_start_tail tail = {0, SO_AMAE_DEFAULT_BUDGET, SO_PROTOCOL_PAGES,
+    struct so_event_start_tail tail = {proto_life.total, SO_AMAE_DEFAULT_BUDGET, SO_PROTOCOL_PAGES,
         SO_AMAE_ABSENCE_NS, UINT64_C(0x5e1f05), 0, 3};
     memcpy(event + length, &tail, sizeof tail); length += sizeof tail;
     length = job_string(event, length, "AMAE_CLOCK"); length = job_string(event, length, "monotonic");
@@ -485,28 +504,56 @@ static uint64_t protocol_open(uint64_t now)
     return 0;
 }
 
+/* The module failed at `now`: start it again now, or later. */
+static void protocol_failed(uint64_t now)
+{
+    proto_on = 0;
+    if (!proto_life.window || now - proto_life.window >= PROTO_WINDOW) {
+        proto_life.window = now ? now : 1;
+        proto_life.in_window = 0;
+    }
+    if (proto_life.in_window >= PROTO_RESTARTS) {
+        proto_life.down = 1;
+        os_printf("PROTOCOL kernel=%s down: %u restarts within %lu s, the next start at t=%lu s; "
+                  "machine requests of the other kernels are not served meanwhile\n", KNAME,
+                  proto_life.in_window, (unsigned long)(PROTO_WINDOW / 1000000000ull),
+                  (unsigned long)((proto_life.window + PROTO_WINDOW) / 1000000000ull));
+        return;
+    }
+    proto_life.down = 0;
+    proto_life.in_window++;
+    proto_life.total++;
+    uint64_t rc = protocol_open(now);
+    os_printf("PROTOCOL kernel=%s restart=%u cold from the lineage rc=%lu\n", KNAME, proto_life.total,
+              (unsigned long)rc);
+    if (rc || !proto_on) { proto_on = 0; proto_life.down = 1; }
+}
+
 /* One tick of the module and the machinery. */
 static void protocol_tick(uint64_t now)
 {
+    if (proto_life.down && now - proto_life.window >= PROTO_WINDOW) protocol_failed(now);
     if (proto_on) {
         if (now < proto.debt.now) now = proto.debt.now;
         for (unsigned n = 0; n < 32; n++) {
             uint32_t result = 0;
             int ran;
             proto.hears = job_presence() & 7;
-            ran = amae_poll(&proto, now, &result);
-            if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE)) {
-                os_printf("PROTOCOL kernel=%s error result=%u\n", KNAME, result);
-                proto_on = 0;
-                break;
-            }
-            if (result >= SO_AMAE_EXIT_BASE) {
-                os_printf("PROTOCOL kernel=%s exit=%u\n", KNAME, result - SO_AMAE_EXIT_BASE);
-                proto_on = 0;
+            if (proto_life.inject) {
+                /* the test of recovery: the step faults as a trap would */
+                proto_life.inject = 0;
+                ran = -1;
+            } else ran = amae_poll(&proto, now, &result);
+            if (ran < 0 || (result > 1 && result < SO_AMAE_EXIT_BASE) || result >= SO_AMAE_EXIT_BASE) {
+                if (result >= SO_AMAE_EXIT_BASE) os_printf("PROTOCOL kernel=%s exit=%u\n", KNAME, result - SO_AMAE_EXIT_BASE);
+                else os_printf("PROTOCOL kernel=%s error result=%u%s\n", KNAME, result, ran < 0 ? " trap" : "");
+                protocol_failed(now);
                 break;
             }
             if (!ran) break;
         }
+    }
+    if (proto_on) {
         struct amae_debt *d = &proto.debt;
         unsigned kept = 0;
         for (unsigned i = 0; i < d->out_count; i++) {
@@ -538,7 +585,11 @@ static void protocol_letter(const uint8_t *rx)
             l->peer = h.src; l->kind = SO_LETTER_KIND_PROTOCOL; l->length = h.payload_len;
             memcpy(l->bytes, payload, h.payload_len);
         }
-    } else if (h.type == SO_TYPE_MACHINE_REQ) mach_serve(payload, h.payload_len);
+    } else if (h.type == SO_TYPE_MACHINE_REQ) {
+        /* a kernel whose protocol module is down answers nobody either: the
+           others judge it deaf and replace it as the leader */
+        if (!(proto_life.opened && !proto_on)) mach_serve(payload, h.payload_len);
+    }
     else if (h.type == SO_TYPE_MACHINE_ANS) mach_answered(payload, h.payload_len);
 }
 
@@ -558,7 +609,8 @@ static uint64_t machine_take(void)
 /* Operations 16..22 (the Lisp side, kernels/graph/kernel.lisp):
    16 start, 17 tick, 18 take a letter, 19 letter in, 20 letter sent,
    21 letter not sent, 22 take the lead (argument: the standby), 23 take a
-   planned lead, 24 is the leader deaf (it answers no forwarded request). */
+   planned lead, 24 is the leader deaf (it answers no forwarded request),
+   25 the next step of the protocol module faults (the shell's ptrap). */
 static uint64_t machine_work(unsigned operation, uint64_t argument)
 {
     switch (operation) {
@@ -571,6 +623,7 @@ static uint64_t machine_work(unsigned operation, uint64_t argument)
     case 22: if (mach_available) (void)owner_take_lead((unsigned)argument); return 0;
     case 23: if (mach_available && !owner.ready) owner_take_planned(); return 0;
     case 24: return (uint64_t)mach_leader_deaf();
+    case 25: if (proto_on) proto_life.inject = 1; return 0;
     }
     return 1;
 }

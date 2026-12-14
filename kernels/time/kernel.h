@@ -80,6 +80,8 @@ void protocol_step(u64 now);
 void protocol_letter(u32 src, const u8 *p, u32 n);
 void protocol_answer(u32 id, const u8 *p, u32 n);
 int protocol_running(void);
+int protocol_down(void);
+void protocol_inject_fault(void);
 void protocol_close(void);
 void machine_init(const struct so_boot_state *bs);
 void machine_check_protocol(void);

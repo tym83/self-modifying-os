@@ -516,6 +516,10 @@
        ;; CPU of the kernel stops with interrupts masked, so the beat stops
        (say "HALT kernel=" (:str (self-name)) " ticks=" (%ld +ticks-word+))
        (%st +halt-word+ 1))
+      ((word-is (car words) "ptrap")
+       ;; a test of the protocol module's recovery: its next step faults
+       (say "PTRAP kernel=" (:str (self-name)) " the protocol module's next step faults")
+       (wasm-work 25 0))
       ((word-is (car words) "stat")
        (say "STATE kernel=graph ticks=" (%ld +ticks-word+) " gcs=" (total-gcs)
             " agents_on_this_cpu=" *agents-live*))

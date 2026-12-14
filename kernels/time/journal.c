@@ -133,7 +133,7 @@ struct state {
 };
 
 enum { CMD_NONE = 0, CMD_RESTART_GRAPH, CMD_HALT, CMD_STAT, CMD_BASELINE, CMD_MIGRATE, CMD_WEDGE, CMD_USER,
-       CMD_DEAF };
+       CMD_DEAF, CMD_PTRAP };
 
 static struct state st;
 static u8 user[192]; /* the last user line, for its effects */
@@ -252,6 +252,9 @@ static void parse_line(void)
         st.cmd = CMD_WEDGE;
     } else if (!memcmp(l, "deaf", 4)) {
         st.cmd = CMD_DEAF;
+    } else if (!memcmp(l, "ptrap", 5)) {
+        /* a test of the protocol module's recovery: its next step faults */
+        st.cmd = CMD_PTRAP;
     } else if (!memcmp(l, "stat", 4)) {
         st.cmd = CMD_STAT;
     } else if (!memcmp(l, "baseline", 8)) {
@@ -439,6 +442,7 @@ static void fold(const struct jentry *e)
         if (st.module_bytes) panic("checkpoint inside a snapshot transfer");
         break;
     }
+    if (st.cmd == CMD_PTRAP) protocol_inject_fault();
     if (e->type == J_TICK || st.cmd == CMD_BASELINE || st.cmd == CMD_MIGRATE) {
         wasm_replay_mode(module_replay, st.hears);
         u64 now = st.ticks * (1000000000 / SO_TICK_HZ);
@@ -732,7 +736,9 @@ static void effects(const struct jentry *e)
             kprintf("REPORT kernel=time from=%s ring=%s->%s reason=%u epoch=%u seq=%lu\n", kname(h->src),
                     kname(c->ring_src), kname(c->ring_dst), c->reason, c->epoch, c->seq);
         }
-        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ && !deaf)
+        /* a time whose protocol module is down answers nobody either: the
+           other kernels judge it deaf and replace it as the leader */
+        if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_REQ && !deaf && !protocol_down())
             machine_serve(e->payload + sizeof *h, h->payload_len);
         if (h->kind == SO_LETTER_KIND_SYSTEM && h->type == SO_TYPE_MACHINE_ANS &&
             h->payload_len >= sizeof(struct so_machine_header)) {
@@ -783,6 +789,8 @@ static void effects(const struct jentry *e)
            no longer serves the machine requests of the other kernels */
         deaf = 1;
         kprintf("DEAF kernel=time machine requests of the other kernels are dropped from now on\n");
+    } else if (st.cmd == CMD_PTRAP) {
+        kprintf("PTRAP kernel=time the protocol module's next step faults\n");
     } else if (st.cmd == CMD_STAT) {
         kprintf("STATE kernel=time entries=%lu ticks=%lu beat=%lu\n", st.entries, st.ticks, st.beat);
     } else if (st.cmd == CMD_USER && !replaying) {
