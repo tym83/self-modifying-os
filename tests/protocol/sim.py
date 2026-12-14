@@ -126,7 +126,14 @@ class Copy:
         n = len(ev)
         p = self.alloc(self.store, n) & 0xFFFFFFFF
         self.mem.write(self.store, ev, p)
-        rc = self.step_fn(self.store, p, n)
+        try:
+            rc = self.step_fn(self.store, p, n)
+        except wasmtime.Trap as e:
+            # a trap of the module (memory exhausted, a fault): the instance
+            # is unusable, as a kernel's host finds it (spec section 6)
+            self.world.say(self.k, 2, f"amae_step trapped: {str(e).splitlines()[0]}")
+            self.dead = True
+            return -1
         self.steps += 1
         if rc >= 256 or rc not in (0, 1):
             self.world.say(self.k, 2, f"amae_step returned {rc}")
@@ -314,7 +321,13 @@ class World:
     def serve(self, copy, req, op, arg):
         k = copy.k
         if not self.kernels[self.leader].alive:
-            return  # the request waits with the silent owner and is never answered
+            # the request waits with the silent owner and is never answered;
+            # the machinery gives a forwarded request up after 300 s with an
+            # I/O error (shared/machine/machinery.h, MACH_FORWARD_TICKS)
+            size = 40 if op == "write" else 8 if op in ("stop", "start") else 4
+            fail = struct.pack("<i", -C["LINEAGE_EIO"]) + bytes(size - 4)
+            self.at(300_000, lambda: self.answer(copy, req, fail))
+            return
         if op == "read":
             i = len(self.chain) - 1 if arg == 0xFFFFFFFF else arg
             if i >= len(self.chain):

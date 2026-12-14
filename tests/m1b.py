@@ -399,6 +399,94 @@ def scenario_deaf():
               f"{ {k: bool(v) for k, v in hb.items()} } | chain {'verifies' if problem is None else problem}")
 
 
+def scenario_ptrap():
+    """A protocol module that faults is started again, and a kernel whose
+    protocol stays down is not trusted with the lead (the stand's scenario
+    15, run 5 lost its protocol to an out-of-memory trap for 50 hours).
+    In the middle of a round, "ptrap" on the consoles of time (the leader)
+    and graph makes the next step of each protocol module fault; each kernel
+    logs the fault and starts its module again cold, which reads the lineage
+    and finishes the round, which ends once. Then time's module faults until
+    it stays down, past three restarts in an hour (the first fault counts);
+    then time
+    serves no request of the others, graph and graph-b judge it deaf, and
+    the successor takes the lead over."""
+    m = Machine("ptrap", [task(4, "graph-rule")]).start()
+    rx_err = r"^PROTOCOL kernel={} error result=\d+ trap"
+    rx_restart = r"^PROTOCOL kernel={} restart=(\d+) cold from the lineage rc=0"
+    try:
+        m.until(lambda: recs(m.live_chain(), "LIN_ROUND"), 3600, "the round's opening")
+        n = {k: len(m.com[k].items) for k in (1, 2, 3)}
+        m.send(1, "ptrap\r")
+        m.send(2, "ptrap\r")
+        faults = {k: m.com[k].wait(rx_err.format(NAMES[k - 1]), 120, n[k])[1] for k in (1, 2)}
+        restarts = {k: m.com[k].wait(rx_restart.format(NAMES[k - 1]), 120, n[k])[1] for k in (1, 2)}
+        again = {k: m.com[k].wait(r"^PROTOCOL kernel={} says START kernel=\S+ runs=1".format(NAMES[k - 1]), 120,
+                                  n[k])[1] for k in (1, 2)}
+        m.until(lambda: recs(m.live_chain(), "LIN_PROBATION") or any(
+            r["decision"] != S["DECIDE_ACCEPT"] for r in recs(m.live_chain(), "LIN_DECISION")), 2 * 3600,
+                "the round's end")
+        ended = len(m.live_chain())
+        # past the bound: the leader's module faults again until it stays
+        # down; the fault of the round above already counts in the hour
+        n = {k: len(m.com[k].items) for k in (1, 2, 3)}
+        down = None
+        for i in range(4):
+            k0 = len(m.com[1].items)
+            m.send(1, "ptrap\r")
+            _, hit = m.com[1].wait(r"^PROTOCOL kernel=time (?:restart=\d+ cold|down: (\d+) restarts)", 120, k0)
+            if hit and hit.group(1):
+                down = hit
+                break
+            time.sleep(5)
+        judged = {k: m.com[k].wait(r"^MACHINE kernel=\S+ leader=time deaf: no answer for (\d+) s", 600, n[k])[1]
+                  for k in (2, 3)}
+        tk = None
+        end = time.monotonic() + 300
+        while not tk and time.monotonic() < end:
+            for k in (2, 3):
+                hit = m.com[k].find(r"^TAKEOVER kernel=(\S+) peer=time gen=\d+ start rc=(\d+) leader=(\S+)")
+                if hit:
+                    tk = hit[-1][1]
+            time.sleep(2)
+        time.sleep(10)
+    finally:
+        m.stop()
+    chain, problem = m.chain()
+    once, per = one_per_round(chain)
+    d = recs(chain, "LIN_DECISION")
+    took = [r for r in recs(chain, "LIN_LEAD") if text(r) == "leader silent"]
+    how = (("accepted, probation " + ("passed" if recs(chain, "LIN_PROBATION", decision=S["PROBATION_PASSED"])
+                                      else "open")) if d and d[0]["decision"] == S["DECIDE_ACCEPT"]
+           else f"not accepted: {text(d[0]) if d else None}")
+    ok1 = bool(all(faults.values()) and all(restarts.values()) and all(again.values()) and once and len(d) == 1
+               and problem is None)
+    m0.report("protocol fault: a module that faults mid-round is restarted cold and the round ends once", ok1,
+              " | ".join(f"COM{k}: {faults[k] and faults[k].group(0)}; {restarts[k] and restarts[k].group(0)}; "
+                         f"{again[k] and again[k].group(0)}" for k in (1, 2))
+              + f" | the round was {how}; decisions per round {per}; {ended} records when it ended; chain "
+              f"{'verifies' if problem is None else problem}")
+    ok2 = bool(down and down.group(1) == "3" and all(judged.values()) and tk and took and took[-1]["author"] in (1, 2)
+               and chain and chain[-1]["sum_leader"] in (1, 2))
+    m0.report("protocol down: past three restarts the module stays down and the kernel loses the lead", ok2,
+              f"{down and down.group(0)} | " + " | ".join(f"COM{k}: {v and v.group(0)}" for k, v in judged.items())
+              + f" | {tk and tk.group(0)} | lineage LEAD by {[NAMES[r['writer']] for r in took]}, leader now "
+              f"{NAMES[chain[-1]['sum_leader']] if chain else None}")
+
+
+def heap():
+    """The protocol module's heap stays bounded over many rounds, takeovers,
+    mediations and cold restarts (tests/protocol/heap.py)."""
+    p = subprocess.run([sys.executable, os.path.join(HERE, "protocol", "heap.py"), PROTOCOL, "30"],
+                       capture_output=True, text=True, timeout=4 * 3600)
+    lines = [l for l in p.stdout.splitlines() if l.startswith(("PASS", "FAIL"))]
+    for l in lines:
+        name, _, detail = l[5:].partition(": ")
+        m0.report("heap " + name, l.startswith("PASS"), detail)
+    if not lines:
+        m0.report("heap of the protocol module", False, (p.stdout + p.stderr)[-400:])
+
+
 def scenario_substitute():
     """Check 21 with the protocol: the previous image is substituted on the
     disk while the new generation is on probation; the protocol's restore is
@@ -552,7 +640,8 @@ def main():
                   "24 letters of an unknown protocol version: the generation is rolled back"])),
               ("silent", scenario_silent_witness), ("halted", scenario_halted_leader),
               ("substitute", scenario_substitute), ("powercut", scenario_powercut),
-              ("dispute", scenario_dispute), ("journal", scenario_journal), ("deaf", scenario_deaf)]
+              ("dispute", scenario_dispute), ("journal", scenario_journal), ("deaf", scenario_deaf),
+              ("heap", heap), ("ptrap", scenario_ptrap)]
     for name, fn in steps_:
         if not only or name in only:
             try:
