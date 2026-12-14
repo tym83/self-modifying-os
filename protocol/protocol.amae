@@ -8,6 +8,13 @@ written by "selfos"
 # lineage, so a kernel that restarts, or a copy moved to another kernel
 # between two steps, goes on from the same place.
 #
+# The module's memory is fixed (PROTOCOL_PAGES), and the lineage only grows.
+# So no record is kept once it has been read: each one is folded into a
+# summary of fixed size ("fold", see `fold`), and what the protocol keeps
+# for a round or a probation is dropped when a later round opens. What the
+# souls say to each other is a single number, because the Amae runtime keeps
+# every value souls tell each other for good.
+#
 # Souls:
 #   kernel  the kernel itself: hears what the kernel says (protocol/platform.c
 #           turns every event into a line of the world), keeps its copy of
@@ -55,10 +62,12 @@ soul kernel
     return to listening
 end
 
-# The vote. Told the round, the other deciding kernel and this kernel's own
-# view, the round consents and goes together with that kernel's peer. Inside,
-# it hears the peer's view; both views must accept, or consent is withdrawn
-# and the round goes apart. What came of it goes back to the kernel.
+# The vote. Told the round and the other deciding kernel (round * 4 + that
+# kernel's ID: this kernel's own view is always accept by now), the round
+# consents and goes together with that kernel's peer. Inside, it hears the
+# peer's view (view_code); both views must accept, or consent is withdrawn
+# and the round goes apart. What came of it goes back to the kernel as
+# round * 16 + 0 accepted, 1 apart, or 1 + the peer's view when refused.
 soul round
     meet kernel
     let others = 0
@@ -69,19 +78,24 @@ soul round
     let theirs = 0
     mark voting
     receive from kernel into ask_
-    consent to soul named ask_["partner"]
-    together with soul named ask_["partner"]
-        hear soul named ask_["partner"] into theirs
-        if ask_["mine"] == "accept" and theirs == "accept"
-            send kernel {"round": ask_["round"], "result": "accept"}
+    # notes, not variables: what a soul remembers in variables fades while
+    # it waits to be together
+    note "round" = ask_ / 4
+    let names = ["time", "graph", "graph-b"]
+    note "partner" = names[ask_ % 4 + 1]
+    consent to soul named note "partner"
+    together with soul named note "partner"
+        hear soul named note "partner" into theirs
+        if theirs == 1
+            send kernel (note "round") * 16
         else
-            send kernel {"round": ask_["round"], "result": "refused", "theirs": theirs}
-            withdraw consent from soul named ask_["partner"]
+            send kernel (note "round") * 16 + 1 + theirs
+            withdraw consent from soul named note "partner"
         end
     apart
-        send kernel {"round": ask_["round"], "result": "apart"}
+        send kernel (note "round") * 16 + 1
     end
-    withdraw consent from soul named ask_["partner"]
+    withdraw consent from soul named note "partner"
     return to voting
 end
 
@@ -94,9 +108,10 @@ kind peer
     let view = 0
     mark waiting
     receive from kernel into view
+    note "view" = view
     consent to round
     together with round
-        tell round view
+        tell round note "view"
     end
     withdraw consent from round
     return to waiting
@@ -127,7 +142,9 @@ ritual heard line
         note "view_at" = -1
         note "head" = -1
         note "synced" = 0
-        note "req" = 1
+        # a restarted module's requests must not take the numbers of the
+        # requests its failed run left unanswered in the machinery
+        note "req" = 1 + e["runs"] * 100000
         note "wait" = 0
         note "purpose" = ""
         let here = {"0": 0, "1": 0, "2": 0}
@@ -140,6 +157,10 @@ ritual heard line
         note "since" = e["t"]
         note "seen" = 0
         note "done" = {}
+        note "said_once" = {}
+        note "ping_key" = ""
+        note "top" = {}
+        note "fold" = {}
         note "votes" = {}
         note "verdict" = {}
         note "pong" = {}
@@ -267,9 +288,13 @@ ritual letter_in e
         give back 0
     end
     if body["m"] == "vote"
-        let votes = note "votes"
-        votes["" + body["round"]] = body["view"]
-        note "votes" = votes
+        # kept by round number, so a round that is over is forgotten
+        let rj = json of body["round"]
+        if rj == "" + body["round"] and part 1 1 of rj != "[" and part 1 1 of rj != "{"
+            let votes = note "votes"
+            votes[rj] = body["view"]
+            note "votes" = votes
+        end
     end
     # anything else ("built", "checked", "decided") says the lineage moved
     note "synced" = 0
@@ -314,7 +339,7 @@ ritual write_record r, purpose
     if place of "index" in r == 0
         let n = note "count"
         r["index"] = n
-        r["prev"] = (note ("rec " + n))["hash"]
+        r["prev"] = (note "top")["hash"]
     end
     perform request with "write", {"record": r}, purpose into r
     give back r
@@ -329,12 +354,14 @@ ritual answered e, purpose
         end
         let r = e["record"]
         let n = note "count"
+        let x = 0
         if purpose == "head"
             note "head" = r["index"]
         end
         if r["index"] == n
-            if n == 0 or r["prev"] == (note ("rec " + n))["hash"]
-                note ("rec " + (n + 1)) = r
+            if n == 0 or r["prev"] == (note "top")["hash"]
+                perform fold with r into x
+                note "top" = r
                 note "count" = n + 1
             else
                 # the copy disagrees with the owner's chain: read it again
@@ -357,75 +384,238 @@ end
 
 # ------------------------------------------------------------ the lineage
 
-# Everything the protocol knows about the system, worked out from the copy
-# of the lineage alone. The copy is kept record by record in notes ("rec 1"
-# is the record of index 0): a value kept in a variable or handed to a
-# ritual is copied whole, so no ritual holds the whole copy. The view is
-# worked out again only when the copy grew.
+# Everything the protocol knows about the system, worked out from the
+# lineage alone and record by record: `fold` takes each record as it is read
+# into the summary in the note "fold", and the record itself is not kept
+# (only the last one, in "top"). Fields of the summary: tasks, the indices of
+# the TASK records still of use, in lineage order (their parameters are in
+# the notes "task I"); done, what the decisions did to those tasks; accepted,
+# the source of each kernel's accepted generations ("K/G", the last few of
+# each kernel); last_round and round_rec, the last ROUND record; cur, the
+# BUILD and CHECK records of that round (ab, wb, ck); last_decision and
+# prev_gens, the last DECISION record and the generations before it;
+# last_probation; aborts, the aborted rounds in a row; takeovers. The
+# standing of each author is in "standing", the accepted generations by
+# author in "accepts", and mediation over the lead in "md".
+ritual fold r
+    let n = note "count"
+    let v = {}
+    let prev = {}
+    if n == 0
+        v = {"tasks": [], "done": {}, "accepted": {}, "aborts": 0, "takeovers": 0, "cur": {"ab": {}, "wb": {}, "ck": {}}}
+        note "standing" = {}
+        note "accepts" = {}
+        note "md" = {"st": {}, "look": 0, "said": []}
+    else
+        v = note "fold"
+        prev = note "top"
+    end
+    let kd = r["kind"]
+    if kd == 8
+        note ("task " + r["index"]) = {"index": r["index"], "kernel": r["kernel"], "reason": r["reason"]}
+        put r["index"] into v["tasks"]
+    end
+    if kd == 1 and r["kernel"] < 3
+        perform keep_source with v, r into v
+    end
+    if kd == 2
+        v["last_round"] = r
+        v["round_rec"] = r
+        v["cur"] = {"ab": {}, "wb": {}, "ck": {}}
+        perform forget_before with v, r["round"] into v
+    end
+    if kd == 3
+        if r["decision"] == 1
+            v["cur"]["ab"] = r
+        end
+        if r["decision"] == 2
+            v["cur"]["wb"] = r
+        end
+    end
+    if kd == 4
+        v["cur"]["ck"] = r
+    end
+    if kd == 5
+        v["last_decision"] = r
+        v["prev_gens"] = prev["sum_generation"]
+        if r["decision"] == 1
+            perform keep_source with v, r into v
+            let acc = note "accepts"
+            perform field with acc, "" + r["author"], 0 into had
+            acc["" + r["author"]] = had + 1
+            note "accepts" = acc
+        end
+        if r["decision"] == 3
+            v["aborts"] = v["aborts"] + 1
+        else
+            v["aborts"] = 0
+            perform field with v, "round_rec", {} into rr
+            perform field with rr, "reason", "" into why
+            perform task_of with why into tk
+            if tk >= 0
+                v["done"]["" + tk] = r["decision"]
+            end
+            v["decided_task"] = tk
+        end
+    end
+    if kd == 6
+        v["last_probation"] = r
+        # a power cut before probation ended: the machinery rolled the
+        # switch back at boot, which judges nobody, so the task is still to
+        # be done
+        if r["decision"] == 2 and r["reason"] == "boot"
+            perform field with v, "decided_task", -1 into tk
+            if tk >= 0
+                v["done"]["" + tk] = 0
+            end
+        end
+    end
+    if kd == 5 or kd == 6
+        if length of r["trust"] > 0
+            let t = meaning of r["trust"]
+            perform field with t, "of", "" into who
+            if who != ""
+                let standing = note "standing"
+                perform field with t, "state", {} into st
+                standing[who] = st
+                note "standing" = standing
+            end
+        end
+    end
+    if kd == 7 and r["reason"] == "leader silent"
+        v["takeovers"] = v["takeovers"] + 1
+        perform fold_takeover with r, prev into x
+    end
+    let planned = 0
+    if kd == 7 and length of r["reason"] >= 18
+        planned = part 1 18 of r["reason"] == "planned: mediation"
+    end
+    if planned
+        # the lead went back to the kernel mediation chose: that is done,
+        # and a later planned switch (the elder is the next target) is not
+        # undone by it again; only a new takeover reopens it
+        let md = note "md"
+        md["restored"] = 1
+        note "md" = md
+    end
+    note "fold" = v
+    give back 0
+end
+
+# The source of an accepted generation (GENESIS or an accepted DECISION),
+# and only the last four generations of each kernel: a rollback goes back
+# one generation, never four.
+ritual keep_source v, r
+    let acc = v["accepted"]
+    acc["" + r["kernel"] + "/" + r["generation"]] = r["source"]
+    let old = "" + r["kernel"] + "/" + (r["generation"] - 4)
+    if place of old in acc > 0
+        remove old from acc
+    end
+    v["accepted"] = acc
+    give back v
+end
+
+# A round opens: the tasks decided before it are of no more use (an
+# accepted generation's probation ended before any round could open), and
+# what this kernel kept about rounds before the previous one goes.
+ritual forget_before v, rnd
+    let kept = []
+    let done = v["done"]
+    let i = 1
+    while i <= length of v["tasks"]
+        let ti = v["tasks"][i]
+        perform field with done, "" + ti, 0 into d
+        if d == 0
+            put ti into kept
+        else
+            note ("task " + ti) = 0
+            remove "" + ti from done
+        end
+        recall v kept done rnd i
+        i = i + 1
+    end
+    v["tasks"] = kept
+    v["done"] = done
+    perform since_round with note "votes", rnd - 1 into m
+    note "votes" = m
+    perform since_round with note "verdict", rnd - 1 into m
+    note "verdict" = m
+    perform since_round with note "build_failed", rnd - 1 into m
+    note "build_failed" = m
+    # what `once` remembered, by the round it was remembered in
+    let once_ = note "done"
+    let left = {}
+    let ks = keys of once_
+    i = 1
+    while i <= length of ks
+        if once_[ks[i]] >= rnd - 1
+            left[ks[i]] = once_[ks[i]]
+        end
+        recall once_ left ks rnd i v
+        i = i + 1
+    end
+    note "done" = left
+    give back v
+end
+
+# The entries of a map keyed by round number, from round `from_` on.
+ritual since_round m, from_
+    let left = {}
+    let ks = keys of m
+    let i = 1
+    while i <= length of ks
+        if number of ks[i] >= from_
+            left[ks[i]] = m[ks[i]]
+        end
+        recall m left ks from_ i
+        i = i + 1
+    end
+    give back left
+end
+
+# Mediation over the lead (see lead_dispute), one takeover at a time: the
+# state after each look, and the last things it said.
+ritual fold_takeover r, prev
+    let names = note "names"
+    let md = note "md"
+    let settings = {"patience": 3, "threshold": 2, "at": note "t" / 1000}
+    let st = md["st"]
+    if md["look"] == 0
+        # the elder: the kernel that held the lead when it was first taken
+        let first_ = names[prev["sum_leader"] + 1]
+        perform mediate_observe with {}, {"parts": ["lead"], "side": first_, "value": first_, "agreed": "", "parted": ""}, 0, settings into out
+        st = out["state"]
+    end
+    let look = md["look"] + 1
+    let who = names[r["author"] + 1]
+    perform mediate_observe with st, {"parts": ["lead"], "side": who, "value": who, "agreed": "", "parted": ""}, look, settings into out
+    let said = md["said"] + out["said"]
+    while length of said > 10
+        remove 1 from said
+        recall said out look
+    end
+    note "md" = {"st": out["state"], "look": look, "said": said, "restored": 0}
+    give back 0
+end
+
+# The summary, with the last record as its head. Worked out again only when
+# the copy grew.
 ritual view_of x
     let n = note "count"
     if note "view_at" == n
         give back note "view"
     end
-    let v = {"tasks": [], "done": {}, "gens": [0, 0, 0], "source": ["", "", ""], "aborts": 0, "takeovers": 0}
-    let h = note ("rec " + n)
+    let v = note "fold"
+    let h = note "top"
     v["head"] = h
     v["gens"] = h["sum_generation"]
-    let accepted = {}
-    let i = 1
-    while i <= n
-        let r = note ("rec " + i)
-        if r["kind"] == 8
-            put r into v["tasks"]
-        end
-        if r["kind"] == 1 and r["kernel"] < 3
-            accepted["" + r["kernel"] + "/" + r["generation"]] = r["source"]
-        end
-        if r["kind"] == 2
-            v["last_round"] = r
-            v["round_rec"] = r
-        end
-        if r["kind"] == 5
-            v["last_decision"] = r
-            if r["decision"] == 1
-                accepted["" + r["kernel"] + "/" + r["generation"]] = r["source"]
-            end
-            if r["decision"] == 3
-                v["aborts"] = v["aborts"] + 1
-            else
-                v["aborts"] = 0
-                perform field with v, "round_rec", {} into rr
-                perform field with rr, "reason", "" into why
-                perform task_of with why into tk
-                if tk >= 0
-                    v["done"]["" + tk] = r["decision"]
-                end
-                v["decided_task"] = tk
-            end
-        end
-        if r["kind"] == 6
-            v["last_probation"] = r
-            # a power cut before probation ended: the machinery rolled the
-            # switch back at boot, which judges nobody, so the task is
-            # still to be done
-            if r["decision"] == 2 and r["reason"] == "boot"
-                perform field with v, "decided_task", -1 into tk
-                if tk >= 0
-                    v["done"]["" + tk] = 0
-                end
-            end
-        end
-        if r["kind"] == 7 and r["reason"] == "leader silent"
-            v["takeovers"] = v["takeovers"] + 1
-        end
-        recall n v accepted h
-        i = i + 1
-    end
+    v["source"] = ["", "", ""]
     let k = 0
     while k < 3
-        perform field with accepted, "" + k + "/" + v["gens"][k + 1], "" into src
+        perform field with v["accepted"], "" + k + "/" + v["gens"][k + 1], "" into src
         v["source"][k + 1] = src
-        recall v accepted k
+        recall v k
         k = k + 1
     end
     note "view" = v
@@ -441,25 +631,9 @@ ritual task_of reason
 end
 
 # The author's standing, read from the lineage: the last trust state any
-# decision or probation record wrote for that kernel.
+# decision or probation record wrote for that kernel (kept by `fold`).
 ritual standing_of name
-    let st = {}
-    let i = 1
-    while i <= note "count"
-        let kd = (note ("rec " + i))["kind"]
-        if kd == 5 or kd == 6
-            let tt = (note ("rec " + i))["trust"]
-            if length of tt > 0
-                let t = meaning of tt
-                perform field with t, "of", "" into who
-                if who == name
-                    st = t["state"]
-                end
-            end
-        end
-        recall name st i
-        i = i + 1
-    end
+    perform field with note "standing", name, {} into st
     give back st
 end
 
@@ -497,9 +671,36 @@ ritual relate name, what
             perform tell_console with "TRUST kernel=" + note "name" + " forgives " + name + " scars=" + open_ into said_
         end
     end
+    perform settle_scars with st into st
     perform trust_unforgiven with st into open_
     perform tell_console with "TRUST kernel=" + note "name" + " " + name + " " + what + " health=" + st["health"] + " scars=" + st["scars"] + " unforgiven=" + open_ into said_
     give back json of {"of": name, "state": st}
+end
+
+# Forgiveness keeps one entry for every scar it forgave, and the standing
+# goes into every DECISION and PROBATION record (at most 1024 bytes of
+# trust, section 9) and into this module's memory. Forgiveness forgives
+# every open scar at once, so the forgiven scars are always scars 1..m:
+# all but the last four of them are let go, and the scars after them are
+# numbered down by as many. What is still unforgiven does not change.
+ritual settle_scars st
+    perform field with st, "forgiven", [] into forgiven
+    let drop_ = length of forgiven - 4
+    if drop_ <= 0
+        give back st
+    end
+    let kept = []
+    let i = drop_ + 1
+    while i <= length of forgiven
+        let f = forgiven[i]
+        f["scar"] = f["scar"] - drop_
+        put f into kept
+        recall forgiven kept drop_ i st
+        i = i + 1
+    end
+    st["forgiven"] = kept
+    st["scars"] = st["scars"] - drop_
+    give back st
 end
 
 # ------------------------------------------------------------ deciding
@@ -627,7 +828,7 @@ end
 # target, gives the lead away, "departed" that the target may be stopped.
 ritual parting target
     let names = note "names"
-    let h = note ("rec " + note "count")
+    let h = note "top"
     let held = [{"id": "lead", "holder": names[h["sum_leader"] + 1], "kind": "lead", "can_move": 1, "ready": 1}]
     let leaving = [{"id": names[target + 1], "departing": 1, "accepting": 0}]
     perform part_reconcile with note "parting", leaving, held, 1 into res
@@ -667,37 +868,19 @@ ritual lead_dispute x
     if note "dispute_n" == n and note "dispute_q" == calm_
         give back note "dispute"
     end
-    let names = note "names"
     let settings = {"patience": 3, "threshold": 2, "at": note "t" / 1000}
-    let st = {}
-    let said = []
-    let look = 0
-    let i = 1
-    while i <= n
-        if (note ("rec " + i))["kind"] == 7
-            let r = note ("rec " + i)
-            if r["reason"] == "leader silent"
-                if look == 0
-                    # the elder: the kernel that held the lead when it was first taken
-                    let first_ = names[(note ("rec " + (i - 1)))["sum_leader"] + 1]
-                    perform mediate_observe with {}, {"parts": ["lead"], "side": first_, "value": first_, "agreed": "", "parted": ""}, 0, settings into out
-                    st = out["state"]
-                end
-                look = look + 1
-                let who = names[r["author"] + 1]
-                perform mediate_observe with st, {"parts": ["lead"], "side": who, "value": who, "agreed": "", "parted": ""}, look, settings into out
-                st = out["state"]
-                said = said + out["said"]
-            end
-        end
-        recall n names settings st said look i calm_
-        i = i + 1
-    end
+    let fold_ = note "md"
+    let look = fold_["look"]
+    let st = fold_["st"]
     let md = {"state": {"resolution": ""}, "said": [], "restore": ""}
     if look > 0
         perform mediate_observe with st, {"parts": ["lead"], "side": st["side"], "value": st["value"], "agreed": "", "parted": ""}, look + calm_, settings into md
     end
-    md["said"] = said + md["said"]
+    md["said"] = fold_["said"] + md["said"]
+    perform field with fold_, "restored", 0 into restored
+    if restored
+        md["restore"] = ""
+    end
     note "dispute" = md
     note "dispute_n" = n
     note "dispute_q" = calm_
@@ -712,7 +895,7 @@ ritual settle_lead x
     let said = md["said"]
     let i = 1
     while i <= length of said
-        perform once with "mediation " + said[i]["message"] into first_
+        perform once_said with said[i]["message"] into first_
         if first_
             perform tell_console with "MEDIATE kernel=" + note "name" + " " + said[i]["reason"] + ": " + said[i]["message"] into said_
         end
@@ -753,7 +936,7 @@ ritual next_round v
         let k = (last + step_ + 3) % 3
         let i = 1
         while i <= length of v["tasks"]
-            let t = v["tasks"][i]
+            let t = note ("task " + v["tasks"][i])
             perform field with v["done"], "" + t["index"], 0 into used
             perform task_fits with t, k into fits
             if used == 0 and fits
@@ -816,18 +999,7 @@ end
 ritual accepted_by name
     let names = note "names"
     let k = place of name in names - 1
-    let n = 0
-    let i = 1
-    while i <= note "count"
-        if (note ("rec " + i))["kind"] == 5
-            let r = note ("rec " + i)
-            if r["decision"] == 1 and r["author"] == k
-                n = n + 1
-            end
-        end
-        recall i n k
-        i = i + 1
-    end
+    perform field with note "accepts", "" + k, 0 into n
     give back n
 end
 
@@ -847,7 +1019,7 @@ ritual score st
 end
 
 ritual task_params index
-    let p = meaning of (note ("rec " + (index + 1)))["reason"]
+    let p = meaning of (note ("task " + index))["reason"]
     give back p
 end
 
@@ -861,7 +1033,7 @@ ritual in_round v
     let rr = v["round_rec"]
     perform task_of with rr["reason"] into ti
     perform task_params with ti into task
-    perform round_records with rr["index"] + 2 into c
+    let c = v["cur"]
     c["round"] = h["sum_round"]
     c["target"] = h["sum_target"]
     c["author"] = h["sum_author"]
@@ -888,30 +1060,6 @@ ritual in_round v
     end
     perform round_vote with c into acted
     give back acted
-end
-
-# The records the open round holds so far.
-ritual round_records start_
-    let c = {"ab": {}, "wb": {}, "ck": {}}
-    let i = start_
-    while i <= note "count"
-        let kd = (note ("rec " + i))["kind"]
-        if kd == 3 or kd == 4
-            let r = note ("rec " + i)
-            if kd == 3 and r["decision"] == 1
-                c["ab"] = r
-            end
-            if kd == 3 and r["decision"] == 2
-                c["wb"] = r
-            end
-            if kd == 4
-                c["ck"] = r
-            end
-        end
-        recall i c start_
-        i = i + 1
-    end
-    give back c
 end
 
 # A step that runs over its limit, or whose kernel is gone, aborts the
@@ -1082,7 +1230,7 @@ ritual consent_of c
     perform once with "vote " + rnd into first_
     if first_
         perform letter_out with other, {"m": "vote", "round": rnd, "view": "accept"} into said_
-        send round {"round": rnd, "partner": names[other + 1], "mine": "accept"}
+        send round rnd * 4 + other
         note "voting" = {"round": rnd, "partner": names[other + 1]}
         perform tell_console with "VOTE kernel=" + note "name" + " round=" + rnd + " accept, asks " + names[other + 1] + " for consent" into said_
         give back ""
@@ -1098,7 +1246,8 @@ ritual consent_of c
     if theirs != ""
         perform once with "told " + rnd into first_
         if first_
-            send soul named names[other + 1] theirs
+            perform view_code with theirs into code
+            send soul named names[other + 1] code
         end
     end
     perform field with note "verdict", "" + rnd, "" into verdict
@@ -1113,26 +1262,64 @@ ritual release_vote n
     if length of keys of voting == 0
         give back 0
     end
-    let h = note ("rec " + n)
+    let h = note "top"
     if h["sum_open"] and h["sum_round"] == voting["round"]
         give back 0
     end
     note "voting" = {}
     perform once with "told " + voting["round"] into first_
     if first_
-        send soul named voting["partner"] "stale"
+        send soul named voting["partner"] 3
     end
     give back 0
 end
 
+# True the first time it is asked with this key. The key is remembered with
+# the round it was asked in, and forgotten when the round after next opens
+# (forget_before), so these keys do not pile up.
 ritual once key_
     let done = note "done"
     if place of key_ in done > 0
         give back 0
     end
-    done[key_] = 1
+    let rnd = 0
+    if note "count" > 0
+        rnd = (note "top")["sum_round"]
+    end
+    done[key_] = rnd
     note "done" = done
     give back 1
+end
+
+# The same for what mediation says: its messages are few and are said once
+# for the life of the copy.
+ritual once_said message
+    let done = note "said_once"
+    if place of message in done > 0
+        give back 0
+    end
+    done[message] = 1
+    note "said_once" = done
+    give back 1
+end
+
+# A view of a round as souls tell it: a number, because the Amae runtime
+# keeps every value told between souls (Rel.heard) for the life of the
+# program. 1 accept, 2 absent, 3 stale, 4 anything else (a refusal).
+ritual view_code view
+    let k = place of view in ["accept", "absent", "stale"]
+    if k == 0
+        give back 4
+    end
+    give back k
+end
+
+ritual view_name code
+    let views = ["accept", "absent", "stale", "reject"]
+    if code < 1 or code > 4
+        give back "reject"
+    end
+    give back views[code]
 end
 
 # What the round soul says back.
@@ -1140,13 +1327,19 @@ ritual from_round x
     while letters from round > 0
         receive from round into x
         let verdict = note "verdict"
-        let result = x["result"]
-        if result == "refused"
-            result = "refused (" + x["theirs"] + ")"
+        let rnd = x / 16
+        let code = x % 16
+        let result = "accept"
+        if code == 1
+            result = "apart"
         end
-        verdict["" + x["round"]] = result
+        if code >= 2
+            perform view_name with code - 1 into theirs
+            result = "refused (" + theirs + ")"
+        end
+        verdict["" + rnd] = result
         note "verdict" = verdict
-        perform tell_console with "CONSENT kernel=" + note "name" + " round=" + x["round"] + " " + result into said_
+        perform tell_console with "CONSENT kernel=" + note "name" + " round=" + rnd + " " + result into said_
     end
     give back 0
 end
@@ -1176,7 +1369,7 @@ ritual probation v
         give back 1
     end
     let names = note "names"
-    let c = {"d": d, "target": d["kernel"], "prev": (note ("rec " + d["index"]))["sum_generation"][d["kernel"] + 1]}
+    let c = {"d": d, "target": d["kernel"], "prev": v["prev_gens"][d["kernel"] + 1]}
     perform task_of with v["round_rec"]["reason"] into ti
     perform task_params with ti into task
     c["probation"] = task["probation"]
@@ -1210,8 +1403,10 @@ ritual watch c
     if t - since < 15000
         give back 0
     end
-    perform once with "ping " + d["index"] + " " + (t / 5000) into first_
-    if first_
+    # one ping every 5 s of probation
+    let ping_ = "" + d["index"] + " " + (t / 5000)
+    if note "ping_key" != ping_
+        note "ping_key" = ping_
         perform letter_out with target, {"m": "ping", "nonce": t} into said_
     end
     perform field with note "pong", "" + target, 0 into heard_at

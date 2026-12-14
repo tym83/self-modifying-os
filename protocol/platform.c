@@ -68,7 +68,7 @@ static const Program *amae_program(void) {
 static World *world;
 static int started, ended;
 static WasmStart start;
-static uint64_t start_ns, now_ns, tick_at;
+static uint64_t start_ns, now_ns, tick_at, ticks;
 static unsigned char *buffer;
 static size_t capacity;
 static uint32_t self = 0xFF;
@@ -330,7 +330,117 @@ void pf_end_world(World *w) { (void)w; }
 uint64_t pf_entropy(void) { return start.seed; }
 int pf_timer_set(uint64_t deadline_ns) { return amae_import_timer_set((int64_t)deadline_ns); }
 void pf_finish(int code) { (void)code; }
-_Noreturn void pf_out_of_memory(void) { __builtin_trap(); }
+
+/* ------------------------------------------------------------- heap reports
+ *
+ * The module's memory is bounded by the start event (PROTOCOL_PAGES pages),
+ * and a protocol that runs out of it traps. So that growth is seen long
+ * before that, the module logs on console stream 3, once a minute of event
+ * time, what its heap holds:
+ *   HEAP t=S live=B blocks=N peak=B heap=B largest=B pages=P/L
+ * (peak: the most that was live since the last report; largest: the largest
+ * free block), and every ten minutes, and when memory runs out, where it is:
+ *   HEAPMAP soul=NAME notes=B/N top=KEY:B,... vars=B letters=N/B heard=N/B scars=N/B
+ * The reports only read memory and allocate nothing, so they change no
+ * state of the program: a replay or a migrated copy goes on the same way. */
+extern void wasm_heap_stats(size_t out[7]);
+extern void wasm_heap_peak_reset(void);
+extern size_t wasm_block_bytes(const void *p);
+
+static char report[640];
+static void report_line(void) {
+    amae_import_console(3, (int32_t)(uintptr_t)report, (int32_t)amae_strlen(report));
+}
+static size_t value_bytes(Value v, int depth) {
+    if (v.tag == T_STR) return wasm_block_bytes(v.s);
+    if ((v.tag != T_LIST && v.tag != T_MAP) || !v.o || depth > 64) return 0;
+    Obj *o = v.o;
+    size_t n = wasm_block_bytes(o) + wasm_block_bytes(o->v) + wasm_block_bytes(o->keys) +
+               wasm_block_bytes(o->klen) + wasm_block_bytes(o->index.e);
+    for (size_t i = 0; i < o->n; i++) {
+        n += value_bytes(o->v[i], depth + 1);
+        if (o->keys) n += wasm_block_bytes(o->keys[i]);
+    }
+    for (size_t i = 0; i < o->index.cap; i++) n += wasm_block_bytes(o->index.e[i].key);
+    return n;
+}
+static size_t slots_bytes(const Slot *mem, int n) {
+    size_t b = wasm_block_bytes(mem);
+    for (int i = 0; mem && i < n; i++)
+        if (mem[i].set) b += value_bytes(mem[i].v, 0);
+    return b;
+}
+static void heap_map(void) {
+    if (!world || !world->p) return;
+    for (size_t k = 0; k < world->nsouls; k++) {
+        const Soul *s = world->order[k];
+        size_t notes = wasm_block_bytes(s->notev) + wasm_block_bytes(s->notes.e), top[3] = {0, 0, 0};
+        const char *topk[3] = {"", "", ""};
+        for (size_t i = 0; i < s->notes.cap; i++) {
+            const Entry *e = &s->notes.e[i];
+            if (!e->key || e->val < 0 || (size_t)e->val >= s->nnotes) continue;
+            size_t b = value_bytes(s->notev[e->val], 0) + wasm_block_bytes(e->key);
+            notes += b;
+            for (int j = 0; j < 3; j++)
+                if (b > top[j]) {
+                    for (int m = 2; m > j; m--) { top[m] = top[m - 1]; topk[m] = topk[m - 1]; }
+                    top[j] = b; topk[j] = e->key;
+                    break;
+                }
+        }
+        const Program *p = world->p;
+        size_t vars = 0;
+        if (s->unit >= 0 && s->unit < p->nunits) vars += slots_bytes(s->mem, p->units[s->unit].nslots);
+        for (size_t f = 0; f < s->nframes; f++)
+            if (s->frames[f].unit >= 0 && s->frames[f].unit < p->nunits)
+                vars += slots_bytes(s->frames[f].mem, p->units[s->frames[f].unit].nslots);
+        size_t letters = wasm_block_bytes(s->letters);
+        for (size_t i = 0; i < s->nletters; i++) letters += value_bytes(s->letters[i].v, 0);
+        size_t heard = 0, nheard = 0, scars = 0, nscars = 0;
+        for (size_t i = 0; i < world->nrels; i++) {
+            const Rel *r = world->rels[i];
+            if (r->b != s->id) continue;
+            nheard += r->heard.n;
+            nscars += r->scars.n;
+            heard += wasm_block_bytes(r->heard.v);
+            scars += wasm_block_bytes(r->scars.v);
+            for (size_t j = 0; j < r->heard.n; j++) heard += value_bytes(r->heard.v[j], 0);
+            for (size_t j = 0; j < r->scars.n; j++) scars += value_bytes(r->scars.v[j], 0);
+        }
+        amae_snprintf(report, sizeof report,
+                      "HEAPMAP soul=%s notes=%lu/%lu top=%.24s:%lu,%.24s:%lu,%.24s:%lu vars=%lu letters=%lu/%lu "
+                      "heard=%lu/%lu scars=%lu/%lu",
+                      s->name ? s->name : "?", (unsigned long)notes, (unsigned long)s->nnotes, topk[0],
+                      (unsigned long)top[0], topk[1], (unsigned long)top[1], topk[2], (unsigned long)top[2],
+                      (unsigned long)vars, (unsigned long)s->nletters, (unsigned long)letters,
+                      (unsigned long)nheard, (unsigned long)heard, (unsigned long)nscars, (unsigned long)scars);
+        report_line();
+    }
+}
+static void heap_report(int map) {
+    size_t h[7];
+    wasm_heap_stats(h);
+    amae_snprintf(report, sizeof report, "HEAP t=%lu live=%lu blocks=%lu peak=%lu heap=%lu largest=%lu pages=%lu/%lu",
+                  (unsigned long)(now_ns / 1000000000ull), (unsigned long)h[0], (unsigned long)h[1],
+                  (unsigned long)h[2], (unsigned long)h[3], (unsigned long)h[4],
+                  (unsigned long)wasm_memory_pages(), (unsigned long)h[6]);
+    report_line();
+    wasm_heap_peak_reset();
+    if (map) heap_map();
+}
+_Noreturn void pf_out_of_memory(void) {
+    static int dying;
+    if (!dying) {
+        dying = 1;
+        size_t h[7];
+        wasm_heap_stats(h);
+        amae_snprintf(report, sizeof report, "HEAP out of memory: a request of %lu bytes found no room",
+                      (unsigned long)h[5]);
+        report_line();
+        heap_report(1);
+    }
+    __builtin_trap();
+}
 
 /* ------------------------------------------------------------- the exports */
 
@@ -451,7 +561,7 @@ int32_t amae_wasm_step(int32_t ptr, int32_t len) {
     WasmStart decoded;
     int bad = amae_decode_event((const unsigned char *)(uintptr_t)(uint32_t)ptr, (size_t)len, &e, &decoded);
     if (bad) return bad;
-    int r;
+    int r, ticked = 0;
     if (e.kind == AMAE_EVENT_START) {
         if (started) return AMAE_OUT_OF_ORDER;
         started = 1;
@@ -490,12 +600,16 @@ int32_t amae_wasm_step(int32_t ptr, int32_t len) {
                 begin_line("tick");
                 stamp();
                 end_line();
+                ticks++;
+                ticked = 1;
             }
             break;
         default:
             break;
         }
         r = amae_world_event(world, &go);
+        if (ticked && ticks % 60 == 0)
+            heap_report(ticks % 600 == 0);
     }
     if (r >= AMAE_EXIT_BASE) ended = 1;
     return r;

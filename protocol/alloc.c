@@ -29,6 +29,14 @@ static unsigned char *heap_begin, *heap_end;
 static unsigned char *bins[CLASSES];
 static uint32_t limit_pages;     /* 0 until the start event gives one */
 extern unsigned char __heap_base;
+/* what is allocated now, its high-water mark, and the last request that
+   found no room (protocol/platform.c reports them) */
+static size_t live_bytes, live_blocks, peak_bytes, failed_request;
+static void count_in(size_t size) {
+    live_bytes += size;
+    live_blocks++;
+    if (live_bytes > peak_bytes) peak_bytes = live_bytes;
+}
 
 static size_t block_size(const unsigned char *p) { return *(const size_t *)p & ~(size_t)(ALIGN - 1); }
 static int allocated(const unsigned char *p) { return *(const size_t *)p & 1; }
@@ -82,6 +90,7 @@ static void *take(unsigned char *p, size_t wanted) {
         tag(p, wanted, 1);
         insert_free(p + wanted, size - wanted);
     } else tag(p, size, 1);
+    count_in(block_size(p));
     return p + TAG;
 }
 static void *fit(size_t wanted) {
@@ -131,12 +140,15 @@ void *pf_alloc(size_t n) {
     if (!wanted) return NULL;
     for (;;) {
         void *p = fit(wanted);
-        if (p || !extend(wanted)) return p;
+        if (p) return p;
+        if (!extend(wanted)) { failed_request = n; return NULL; }
     }
 }
 void pf_free(void *ptr) {
     if (!ptr) return;
     unsigned char *p = (unsigned char *)ptr - TAG;
+    live_bytes -= block_size(p);
+    live_blocks--;
     release_block(p, block_size(p));
 }
 void *pf_realloc(void *ptr, size_t n) {
@@ -148,6 +160,7 @@ void *pf_realloc(void *ptr, size_t n) {
     size_t size = block_size(p);
     if (wanted <= size) {
         if (size - wanted >= MIN_BLOCK) {
+            live_bytes -= size - wanted;
             tag(p, wanted, 1);
             tag(p + wanted, size - wanted, 1);
             release_block(p + wanted, size - wanted);
@@ -162,6 +175,8 @@ void *pf_realloc(void *ptr, size_t n) {
             tag(p, wanted, 1);
             insert_free(p + wanted, combined - wanted);
         } else tag(p, combined, 1);
+        live_bytes += block_size(p) - size;
+        if (live_bytes > peak_bytes) peak_bytes = live_bytes;
         return ptr;
     }
     void *next = pf_alloc(n);
@@ -169,4 +184,31 @@ void *pf_realloc(void *ptr, size_t n) {
     amae_memcpy(next, ptr, size - 2 * TAG);
     pf_free(ptr);
     return next;
+}
+
+/* ---- what the heap holds, for the protocol's HEAP reports (platform.c).
+   Reading these changes nothing, so a report never alters a run. */
+void wasm_heap_stats(size_t out[7]) {
+    size_t largest = 0;
+    for (unsigned c = 0; c < CLASSES; c++)
+        for (unsigned char *p = bins[c]; p; p = links(p)->next)
+            if (block_size(p) > largest) largest = block_size(p);
+    out[0] = live_bytes;
+    out[1] = live_blocks;
+    out[2] = peak_bytes;
+    out[3] = heap_begin ? (size_t)(heap_end - heap_begin) : 0;
+    out[4] = largest;
+    out[5] = failed_request;
+    out[6] = limit_pages;
+}
+/* the next report's high-water mark starts from what is live now */
+void wasm_heap_peak_reset(void) { peak_bytes = live_bytes; }
+/* The bytes of the heap block that holds an allocation, 0 for a pointer
+   that is not the start of a live allocation of this heap. */
+size_t wasm_block_bytes(const void *ptr) {
+    const unsigned char *p = (const unsigned char *)ptr;
+    if (!p || p < heap_begin + TAG || p >= heap_end || ((uintptr_t)p & (ALIGN - 1))) return 0;
+    p -= TAG;
+    if (!allocated(p) || block_size(p) < MIN_BLOCK || p + block_size(p) > heap_end) return 0;
+    return block_size(p);
 }
