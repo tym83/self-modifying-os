@@ -629,6 +629,8 @@ a `CHECK` request the module gives the candidate's source and image hashes and
 the task class; the kernel fills in `decision`, `reason` and `tool_hash` (the
 checker's hash) from the checker's result.
 
+A host restarts a protocol module that traps, returns an error from `amae_step` or ends: it logs the failure (`PROTOCOL kernel=K error result=R trap`, or `exit=C`), frees the instance and starts the module cold (`PROTOCOL kernel=K restart=N cold from the lineage rc=0`) with `N` as the start event's run count; the module numbers its requests from `1 + N * 100000`, so an answer the machinery still owes the failed instance is not taken for an answer to the new one, and the host's debt to the failed instance is dropped. At most three restarts fall in one hour of event time; a fourth failure in the hour leaves the module down until the hour has passed (`PROTOCOL kernel=K down: ...`), and while it is down the kernel serves no `TYPE_MACHINE_REQ` of another kernel, so a leader without a protocol module is judged deaf (section 3). On time the restarts follow the journal's clock and are part of its checkpoints, so a replay restarts at the same entries. `ptrap` on the console of time or of a graph kernel makes the next step of the protocol module fault, to test this.
+
 `slot_start(kernel, generation)` is accepted only when `generation` equals
 `sum_generation[kernel]` of the head, so the lineage, not the caller, decides
 which generation a partition may run. When neither slot of the kernel holds
