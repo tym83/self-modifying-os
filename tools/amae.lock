@@ -13,5 +13,5 @@
 # to build from a copy that differs.
 compiler https://github.com/tym83/amae.git 097e44b49b00bdd752708c03c442f7e3f5172931 tree:f88e81d96cedba1d5a01038e84921ed15200cc37 deps/amae
 bonds https://github.com/tym83/amae.git 61770eeece231974c21d1c9b1668d916d41cca39 blob:2f8d23877f40da829424e3451485bcb6a79caa0e deps/bonds/lib/bonds.amae
-kernel-compiler https://github.com/tym83/amae.git b349af63cfb54df78e3d8d3b4d6b3ff4b6515b53 tree:37e1613d4cae062b4fc071f43157fa59c8379167 deps/amae-kernel
-kernel-bonds https://github.com/tym83/amae.git b349af63cfb54df78e3d8d3b4d6b3ff4b6515b53 blob:1cda50f4628a2a7ce1a670ee2f92a2202e11faa0 deps/amae-kernel/lib/bonds.amae
+kernel-compiler https://github.com/tym83/amae.git dff08c0f13eb87166d27ef50277af9c76730ffe8 tree:fe65a262340947977951eb650959ae9e45c0565c deps/amae-kernel
+kernel-bonds https://github.com/tym83/amae.git dff08c0f13eb87166d27ef50277af9c76730ffe8 blob:1cda50f4628a2a7ce1a670ee2f92a2202e11faa0 deps/amae-kernel/lib/bonds.amae
