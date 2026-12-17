@@ -421,8 +421,8 @@
   (let ((live (%ld8 (ptable-field +so-ptable-leader+))))
     (when (and (/= live (%ld8 (+ +ptable-copy+ +so-ptable-leader+)))
                (= (%ld32 (ptable-field +so-ptable-magic+)) (%ld32 (+ +ptable-copy+ +so-ptable-magic+))))
-      (dotimes (i (truncate +sizeof-so-ptable+ 8))
-        (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
+      (dotimes (i (truncate +sizeof-so-ptable+ 4))
+        (%st32 (+ +ptable-copy+ (* 4 i)) (%ld32 (+ +ptable-addr+ (* 4 i)))))
       (say "LEAD kernel=graph table names leader=" (:str (peer-name-or-self live)) " successor="
            (:str (peer-name-or-self (%ld8 (+ +ptable-copy+ +so-ptable-successor+)))))
       (when (= live +self+)
@@ -598,8 +598,8 @@
           ;; the successor becomes the leader: it may now write the partition table
           (%st (pte-4k +ptable-addr+) (logior +ptable-addr+ 3))
           (%invlpg +ptable-addr+)
-          (dotimes (i (truncate +sizeof-so-ptable+ 8))
-            (%st (+ +ptable-addr+ (* 8 i)) (%ld (+ +ptable-copy+ (* 8 i)))))
+          (dotimes (i (truncate +sizeof-so-ptable+ 4))
+            (%st32 (+ +ptable-addr+ (* 4 i)) (%ld32 (+ +ptable-copy+ (* 4 i)))))
           (%st8 (part k +so-partition-state+) +part-stopped+)
           (%st8 (ptable-field +so-ptable-leader+) +self+)
           (%st8 (+ +ptable-addr+ +so-ptable-regions+ +so-region-writer+) +self+)
@@ -622,8 +622,8 @@
               (%st8 (part k +so-partition-state+) +part-running+)
               (%st32 (part k +so-partition-boots+) (+ 1 (%ld32 (part k +so-partition-boots+)))))
             (ptable-seal)
-            (dotimes (i (truncate +sizeof-so-ptable+ 8))
-              (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
+            (dotimes (i (truncate +sizeof-so-ptable+ 4))
+              (%st32 (+ +ptable-copy+ (* 4 i)) (%ld32 (+ +ptable-addr+ (* 4 i)))))
             (%st +taken-word+ (+ 1 (%ld +taken-word+)))
             ;; the new leader owns the lineage disk and records the lead change
             (wasm-work 22 k)
@@ -765,8 +765,8 @@
   (pages-check)
   (wasm-init)
   (%handoff +handoff-fn-lapic-enable+ 0 0 0)
-  (dotimes (i (truncate +sizeof-so-ptable+ 8))
-    (%st (+ +ptable-copy+ (* 8 i)) (%ld (+ +ptable-addr+ (* 8 i)))))
+  (dotimes (i (truncate +sizeof-so-ptable+ 4))
+    (%st32 (+ +ptable-copy+ (* 4 i)) (%ld32 (+ +ptable-addr+ (* 4 i)))))
   (arena-init)
   ;; status page: the beat word keeps counting across generations
   (%st32 (status +self+ +so-status-magic+) +status-magic-lo+)
