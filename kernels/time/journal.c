@@ -1025,6 +1025,38 @@ static int record_module_snapshot(u64 *seen)
     return 1;
 }
 
+/*
+ * The first data burst of each peer is held back until that peer's ring is
+ * full. A sender of 1000 data letters always overfills the ring (it holds
+ * about 290), but a receiver that drains faster than the sender writes may
+ * never let it fill, and then the full-ring path (sender waits, receiver
+ * frees space and sends a space notice, sender resumes) goes untested
+ * (tests/m0.py check 2b). So the recorder takes the letters before the
+ * first data letter as usual, then leaves the data letters in the ring
+ * until the sender marks the ring as waiting, or until BURST_HOLD_TICKS
+ * have passed since the first held data letter. The hold happens once per
+ * peer per boot of time, at most for two seconds, and never delays a
+ * letter that is not behind a data letter of that first burst.
+ */
+#define BURST_HOLD_TICKS (2 * SO_TICK_HZ)
+static u64 burst_hold_from[3];
+static u8 burst_hold_done[3];
+
+static int burst_hold(unsigned k, struct ring *r, u64 tick)
+{
+    if (burst_hold_done[k])
+        return 0;
+    if (!ring_next_is_data(r))
+        return 0;
+    if (!burst_hold_from[k])
+        burst_hold_from[k] = tick ? tick : 1;
+    if (READ_ONCE(r->h->waiting) || tick - burst_hold_from[k] >= BURST_HOLD_TICKS) {
+        burst_hold_done[k] = 1;
+        return 0;
+    }
+    return 1;
+}
+
 void recorder_main(void)
 {
     u32 tps = lapic_calibrate((u16)({
@@ -1089,6 +1121,8 @@ void recorder_main(void)
             struct ring *r = &in_ring[k];
             int consumed = 0;
             for (int n = 0; n < 64; n++) {
+                if (burst_hold(k, r, tick))
+                    break;
                 int rc = ring_recv(r, &rxbuf);
                 if (rc == RX_EMPTY)
                     break;

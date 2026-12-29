@@ -172,6 +172,22 @@ int ring_recv(struct ring *r, struct rx *out)
     return RX_OK;
 }
 
+/* Receiver side: 1 when the letter at the tail is a system data letter.
+   Only peeks at the header; ring_recv still validates the letter. */
+int ring_next_is_data(struct ring *r)
+{
+    if (READ_ONCE(r->h->magic) != SO_RING_MAGIC || READ_ONCE(r->h->epoch) != r->c->epoch || r->c->reset_req)
+        return 0;
+    u64 head = READ_ONCE(r->h->head);
+    barrier();
+    u64 tail = r->c->tail;
+    if (head - tail < SO_LETTER_HDR_SIZE || head - tail > SO_RING_DATA_SIZE)
+        return 0;
+    struct so_letter h;
+    copy_in(&h, r->data, tail, sizeof h);
+    return h.kind == SO_LETTER_KIND_SYSTEM && h.type == SO_TYPE_DATA;
+}
+
 /*
  * Receiver side of the full-ring rule: after consuming letters (or after a
  * resync) tell a waiting sender that space is available. Returns 1 when the

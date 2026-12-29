@@ -147,6 +147,7 @@ void ring_sender_init(struct ring *r);
 int ring_send(struct ring *r, u8 kind, u16 type, const void *payload, u32 len, u32 gen);
 int ring_sender_reset_poll(struct ring *r);
 int ring_recv(struct ring *r, struct rx *out);
+int ring_next_is_data(struct ring *r);
 u32 letter_crc(const struct so_letter *h, const void *payload);
 int ring_space_notice(struct ring *r);
 int ring_space_seen(struct ring *r, u32 *last);
