@@ -318,10 +318,11 @@ soul host is on cpu 1
     durable cur = [0, 0, 0, -1, bytes 0]
     while 1
         ran = st["steps"]
-        # at most ~800k fuel of the current event per turn: about 0.95 s
-        # at the ~850k wasm instructions a second of QEMU TCG, inside the
-        # 1.25 s step budget (kernel.md 8.2)
-        perform host_turn with st, 800000 into st
+        # at most 400k fuel of the current event per turn: about 0.5 s at
+        # the ~850k wasm instructions a second of QEMU TCG, so a part stays
+        # inside the 1.25 s step budget (kernel.md 8.2) even when the stand
+        # runs at half speed for a while (800k parts reached 1.6 s so)
+        perform host_turn with st, 400000 into st
         # letters for the rings, in pieces a letter between worlds can carry
         durable i = 1
         while i <= length of st["out"]
