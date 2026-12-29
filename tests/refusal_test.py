@@ -1,6 +1,7 @@
-"""Host test of the reason the build service gives a refused candidate
-(tools/build-service.py, first_error): the line the author's next candidate
-is told, taken from the build logs scenario 15 produced."""
+"""Host test of the build service's handling of model answers
+(tools/build-service.py): the reason a refused candidate is given
+(first_error, on build logs of scenario 15) and the first definition of a
+repeated defun (first_definitions)."""
 import importlib.util
 import os
 import unittest
@@ -34,6 +35,19 @@ class FirstError(unittest.TestCase):
 
     def test_no_message(self):
         self.assertEqual(bs.first_error("make: *** [Makefile:1: x] Error 2\n"), "the build failed without a message")
+
+
+class FirstDefinitions(unittest.TestCase):
+    def test_repeated_defun_kept_once(self):
+        d = "(defun peer-b () (if (= +self+ 2) 1 2))"
+        self.assertEqual(bs.first_definitions("\n\n".join([d] * 14) + "\n", "lisp"), d + "\n")
+
+    def test_helper_and_function_stay(self):
+        b = "(defun helper (x) x)\n\n(defun min2 (a b) (if (< a b) a b))\n"
+        self.assertEqual(bs.first_definitions(b, "lisp"), b)
+
+    def test_c_untouched(self):
+        self.assertEqual(bs.first_definitions("int f(void) { return 0; }\n", "c"), "int f(void) { return 0; }\n")
 
 
 if __name__ == "__main__":

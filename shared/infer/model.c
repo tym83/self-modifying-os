@@ -278,6 +278,37 @@ int infer_chat(struct infer *m, const char *system, const char *user, char *out,
     return n;
 }
 
+/* Where a small model starts to repeat itself inside the first fenced
+   block: the start of a top-level form beginning with "(def" that equals an
+   earlier one of the block, or -1. SmolLM2 1.7B wrote the same defun
+   fourteen times until the token limit (scenario 15); the first copy is the
+   answer, and the time of the rest is saved. */
+static int repeated_form(const char *out, int len)
+{
+    int i = 0;
+    while (i + 2 < len && !(out[i] == '`' && out[i + 1] == '`' && out[i + 2] == '`')) i++;
+    if (i + 2 >= len) return -1;
+    while (i < len && out[i] != '\n') i++;
+    int fs[32], fe[32], nf = 0, depth = 0, start = -1;
+    for (; i < len; i++) {
+        char ch = out[i];
+        if (ch == '`' && depth == 0) break;
+        if (ch == ';') { while (i < len && out[i] != '\n') i++; continue; }
+        if (ch == '"') { i++; while (i < len && out[i] != '"') { if (out[i] == '\\') i++; i++; } continue; }
+        if (ch == '(') { if (depth++ == 0) start = i; }
+        else if (ch == ')' && depth > 0 && --depth == 0 && start >= 0) {
+            int n = i + 1 - start;
+            if (n > 5 && out[start + 1] == 'd' && out[start + 2] == 'e' && out[start + 3] == 'f') {
+                for (int k = 0; k < nf; k++)
+                    if (fe[k] - fs[k] == n && !memcmp(out + fs[k], out + start, (size_t)n)) return start;
+                if (nf < 32) { fs[nf] = start; fe[nf] = i + 1; nf++; }
+            }
+            start = -1;
+        }
+    }
+    return -1;
+}
+
 static int is_stop(struct infer *m, int32_t t)
 {
     if (t == m->tok.eos || t == m->tok.eot) return 1;
@@ -319,6 +350,11 @@ int infer_generate(struct infer *m, const char *prompt, int max_tokens, char *ou
             for (int k = 0; k + 2 < len; k++)
                 if (out[k] == '`' && out[k + 1] == '`' && out[k + 2] == '`') { fences++; k += 2; }
             if (fences >= 2) break;
+            int cut = repeated_form(out, len);
+            if (cut >= 0) {
+                len = cut;
+                break;
+            }
         }
         m->hist[m->n_past] = t;
         if ((rc = eval(m, &t, 1))) { m->n_past = 0; goto done; }

@@ -221,6 +221,23 @@ def first_error(log):
     return rest[-1] if rest else "the build failed without a message"
 
 
+def first_definitions(block, lang):
+    """A Lisp block with only the first definition of every name: a small
+    model that repeats its defun until the token limit (scenario 15) gave
+    lispc the same label many times, and the build failed on that alone."""
+    if lang != "lisp":
+        return block
+    forms = codemod.lisp_forms(block)
+    seen, keep = set(), []
+    for f in forms:
+        names = codemod.defined_names(f, "lisp")
+        key = names[0].lower() if names else f
+        if key not in seen:
+            seen.add(key)
+            keep.append(f)
+    return "\n\n".join(keep) + "\n" if len(keep) < len(forms) else block
+
+
 class Service:
     def __init__(self, ram, store, images):
         self.f = open(ram, "r+b")
@@ -392,6 +409,7 @@ class Service:
         if not os.path.isdir(self.store.tree(base)):
             raise RuntimeError(f"unknown base tree {base[:16]}")
         block = codemod.clean_block(codemod.code_block(answer, (lang, {"c": "c", "lisp": "lisp"}.get(lang, lang))), lang)
+        block = first_definitions(block, lang)
         entry = {"task": task, "technique": technique, "code": block, "status": 1, "why": ""}
         names = codemod.defined_names(block, lang)
         if name not in names:
