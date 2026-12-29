@@ -193,7 +193,9 @@ static void reason(struct so_lineage_record *r, const char *s)
     r->reason_length = n;
 }
 
-enum { MSG_BUILT = 1, MSG_CHECKED = 2 };
+/* MSG_READY: the author has read the head it will decide against, so the
+   witness may write its own DECISION now (see the witness, phase 7). */
+enum { MSG_BUILT = 1, MSG_CHECKED = 2, MSG_READY = 3 };
 static void send_msg(uint32_t to, uint32_t type)
 {
     static uint8_t m[128];
@@ -328,7 +330,9 @@ __attribute__((unused)) static int author(void)
     case 6:
         if (!got_msg(W, MSG_CHECKED)) return 0;
         if (check_decision != SO_CHECK_PASS) { step_line("author-sees-reject"); phase = 99; return 1; }
-        /* both the author and the witness decide now, against the same head */
+        /* both the author and the witness decide now, against the same head:
+           the witness read it before sending CHECKED, the author reads it
+           here and tells the witness before either of them writes */
         read_record(SO_LINEAGE_HEAD);
         phase = 7;
         return 1;
@@ -342,6 +346,7 @@ __attribute__((unused)) static int author(void)
         memcpy(mine.image_hash, cand_image, 32);
         mine.image_size = cand_size;
         reason(&mine, "author and witness builds match, the check passes");
+        send_msg(W, MSG_READY);
         write_record(&mine);
         phase = 8;
         return 1;
@@ -523,7 +528,8 @@ __attribute__((unused)) static int witness(void)
         put("STEP checked result=");
         put(check_decision == SO_CHECK_PASS ? "pass" : "reject");
         say();
-        send_msg(A, MSG_CHECKED);
+        /* the head of this decision is read before the author hears of the
+           check, so the author cannot write a DECISION first */
         read_record(SO_LINEAGE_HEAD);
         phase = 5;
         return 1;
@@ -547,6 +553,19 @@ __attribute__((unused)) static int witness(void)
             memcpy(mine.trust, trust, sizeof trust - 1);
             mine.trust_length = sizeof trust - 1;
         }
+        send_msg(A, MSG_CHECKED);
+        if (check_decision == SO_CHECK_PASS) {
+            /* the author decides too: write only once it has read the same
+               head, so the race on the lineage is decided by the owner's
+               compare-and-swap and not by which kernel answers faster */
+            phase = 7;
+            return 1;
+        }
+        write_record(&mine);
+        phase = 6;
+        return 1;
+    case 7:
+        if (!got_msg(A, MSG_READY)) return 0;
         write_record(&mine);
         phase = 6;
         return 1;
