@@ -119,7 +119,22 @@ static int chat(struct model_job *j)
     return rc;
 }
 
-__attribute__((noreturn)) void model_cpu_main(struct model_job *j)
+/* The model CPU's entry. A runner built for AVX2 (x86-64-v3, the KVM stand)
+   needs the AVX state on before its first vector instruction, so the entry
+   is written in assembly, where no compiled code can come first: it sets
+   CR4.OSXSAVE and XCR0 = x87 | SSE | AVX on this CPU, which takes no
+   interrupts and runs nothing else, and goes on to the loop. */
+__attribute__((noreturn)) void model_cpu_loop(struct model_job *j);
+#ifdef __AVX__
+__asm__(".text\n.globl model_cpu_main\nmodel_cpu_main:\n"
+        "  mov %cr4, %rax\n  or $0x40000, %rax\n  mov %rax, %cr4\n"
+        "  xor %ecx, %ecx\n  mov $7, %eax\n  xor %edx, %edx\n  xsetbv\n"
+        "  jmp model_cpu_loop\n");
+#else
+__asm__(".text\n.globl model_cpu_main\nmodel_cpu_main:\n  jmp model_cpu_loop\n");
+#endif
+
+__attribute__((noreturn)) void model_cpu_loop(struct model_job *j)
 {
     cur = j;
     j->log_len = 0;

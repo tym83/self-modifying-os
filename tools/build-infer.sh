@@ -20,9 +20,11 @@
 #
 # Pinned (tools/models.lock): llama.cpp tag b13085, commit
 # aa16847d7c49c1094d076dc8e1cdd2413b485a98, in deps/llama.cpp; musl 1.2.5 in
-# deps/musl-1.2.5 from its release tarball. Code is built for x86-64-v3
-# (AVX2, FMA, F16C), which the machine's CPU model provides; the kernels
-# turn on AVX state with XSETBV before the first inference.
+# deps/musl-1.2.5 from its release tarball. Code is built for
+# $INFER_MARCH: x86-64-v2 (SSE4.2) by default, x86-64-v3 (AVX2, FMA, F16C)
+# when the Makefile sees SELFOS_ACCEL=kvm; with AVX the model CPU's entry
+# (shared/infer/worker.c) turns on AVX state with XSETBV before the first
+# inference.
 set -eu
 [ "$(uname -s)" = Linux ] || { echo "build-infer: run on the stand" >&2; exit 1; }
 cd "$(dirname "$0")/.."

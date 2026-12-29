@@ -27,7 +27,7 @@ TIME_CFLAGS := -O2 -std=gnu11 -ffreestanding -nostdlib -fno-stack-protector -fno
 	-mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra -Werror $(REPRO)
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 --no-dynamic-linker
 
-.PHONY: all check clean m1a-images m1b-images host-check
+.PHONY: all check clean m1a-images m1b-images host-check FORCE
 all: $(B)/selfos.iso
 
 check: all
@@ -55,11 +55,20 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 # built freestanding for each kernel from the pinned llama.cpp release; the
 # pins of MODEL_SET (tools/models.lock) and the prompts are compiled in
 MODEL_SET ?= stand
-INFER_SRC := $(wildcard shared/infer/*.c shared/infer/*.h shared/infer/*.cpp) tools/build-infer.sh tools/models.lock tools/modelslock.py
+# the runner's instruction set: AVX2 when the stand runs the guests under KVM
+# (Q4_K weights are several times faster with it), SSE4.2 under TCG, which
+# emulates SSE4.2 faster than AVX2 (docs/models.md); the stamp rebuilds the
+# runner when the set or the model set changes
+INFER_MARCH ?= $(if $(filter kvm,$(SELFOS_ACCEL)),x86-64-v3,x86-64-v2)
+INFER_SRC := $(wildcard shared/infer/*.c shared/infer/*.h shared/infer/*.cpp) tools/build-infer.sh tools/models.lock \
+	tools/modelslock.py $(B)/infer-flags.stamp
+$(B)/infer-flags.stamp: FORCE
+	@mkdir -p $(B); echo '$(INFER_MARCH) $(MODEL_SET)' | cmp -s - $@ || echo '$(INFER_MARCH) $(MODEL_SET)' > $@
+FORCE:
 $(B)/infer-time/libinfer.a: $(INFER_SRC) $(SPEC_H)
-	INFER_MODELS=$(MODEL_SET) nice sh tools/build-infer.sh time
+	INFER_MODELS=$(MODEL_SET) INFER_MARCH=$(INFER_MARCH) nice sh tools/build-infer.sh time
 $(B)/infer-graph/libinfer.a: $(INFER_SRC) $(SPEC_H)
-	INFER_MODELS=$(MODEL_SET) nice sh tools/build-infer.sh graph
+	INFER_MODELS=$(MODEL_SET) INFER_MARCH=$(INFER_MARCH) nice sh tools/build-infer.sh graph
 $(B)/models-lock.h: tools/models.lock tools/modelslock.py
 	python3 tools/modelslock.py header $(MODEL_SET) $@
 $(B)/prompts.h: tools/gen-prompts.py shared/protected.txt $(sort $(wildcard shared/prompts/*.txt shared/prompts/corpus/*.txt))
