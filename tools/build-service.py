@@ -413,7 +413,6 @@ class Service:
             log(f"{KERNEL_NAMES[k]} CANDIDATE target={KERNEL_NAMES[target]} gen={gen} {path} {name} "
                 f"technique={technique} source={source[:16]}")
             image, tail = b.build(self.store.tree(source), target, gen)
-            lib_why = None
             if image is None:
                 entry["why"] = "build failed: " + first_error(b.last_log)[:200]
                 entry["log"] = tail
@@ -452,7 +451,13 @@ class Service:
             return None
         if self.checker_dir not in sys.path:
             sys.path.insert(0, self.checker_dir)
-        import libsem
+        # no __pycache__ in the seed tree: every candidate's base would differ
+        # from it in a protected path (invariant 8)
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            import libsem
+        finally:
+            sys.dont_write_bytecode = keep
         if path not in libsem.LIBRARIES.values() or name not in libsem.TESTS:
             return None
         _, body = codemod.show(text, name, lang)
