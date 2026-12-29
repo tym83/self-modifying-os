@@ -348,16 +348,20 @@ def _s15(mask, kind, file, fn, text):
 _T = "kernels/time/wasm_lib.c"
 _G = "kernels/graph/kernel.lisp"
 _ANOTHER = "write it another way"
+# min2, peer-a and peer-b are one if each: "another way" got the same if in
+# other words from the 1-1.7B models, which compiles to the same machine
+# code, so these tasks name what to do without it
+_NO_IF = "write it without if, with arithmetic or logic operations"
 S15_TASKS = [
     _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _ANOTHER),
-    _s15(4, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _ANOTHER),
+    _s15(2, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _NO_IF),
+    _s15(4, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _NO_IF),
     _s15(1, "c", _T, "strlen", "strlen counts one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _ANOTHER),
-    _s15(4, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _ANOTHER),
+    _s15(2, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _NO_IF),
+    _s15(4, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _NO_IF),
     _s15(1, "c", _T, "strcmp", "strcmp compares one byte at a time; " + _ANOTHER),
     _s15(2, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
-    _s15(4, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _ANOTHER),
+    _s15(4, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _NO_IF),
     _s15(1, "c", _T, "strncmp", "strncmp compares at most n bytes; " + _ANOTHER),
     _s15(2, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
     _s15(4, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
@@ -366,7 +370,7 @@ S15_TASKS = [
     _s15(2, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
     _s15(4, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
     _s15(1, "c", _T, "strcpy", "strcpy copies one byte at a time; " + _ANOTHER),
-    _s15(2, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _ANOTHER),
+    _s15(2, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _NO_IF),
     _s15(4, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
     _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
     _s15(2, "lisp", _G, "split-words", "split-words splits a line into words; " + _ANOTHER),
