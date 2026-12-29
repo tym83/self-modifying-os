@@ -32,7 +32,7 @@ struct efi_memory_descriptor {
 };
 
 enum { ALLOCATE_ANY_PAGES, ALLOCATE_MAX_ADDRESS, ALLOCATE_ADDRESS };
-enum { EFI_LOADER_DATA = 2 };
+enum { EFI_LOADER_CODE = 1, EFI_LOADER_DATA = 2 };
 enum { BY_PROTOCOL = 2 };
 
 struct efi_boot_services {

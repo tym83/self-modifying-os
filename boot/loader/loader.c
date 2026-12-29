@@ -105,10 +105,10 @@ static uint32_t crc32c(uint32_t crc, const void *p, size_t n)
 }
 
 /* ---- memory ---- */
-static void *pages_below_4g(uint64_t bytes)
+static void *pages_below_4g_as(uint64_t bytes, int type)
 {
     uint64_t addr = 0xFFFFFFFFull;
-    if (bs->allocate_pages(ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, (bytes + 4095) / 4096, &addr))
+    if (bs->allocate_pages(ALLOCATE_MAX_ADDRESS, type, (bytes + 4095) / 4096, &addr))
         fail("out of memory below 4 GiB");
     /* above everything the kernels own (partitions, shared area, image store
        and build mailboxes end below this) */
@@ -117,6 +117,7 @@ static void *pages_below_4g(uint64_t bytes)
     memset((void *)addr, 0, (bytes + 4095) & ~4095ull);
     return (void *)addr;
 }
+static void *pages_below_4g(uint64_t bytes) { return pages_below_4g_as(bytes, EFI_LOADER_DATA); }
 
 /* ---- the lineage disk ---- */
 static struct efi_block_io *disk;
@@ -426,7 +427,27 @@ __asm__(".text\n"
         "  movl %esi, %ebx\n"
         "  movl $0x36D76289, %eax\n"
         "  jmp *%edi\n"
+        ".globl enter32_end\n"
+        "enter32_end:\n"
         ".code64\n");
+extern const uint8_t enter32_end[];
+
+/* The firmware may load the loader above 4 GiB when the machine has memory
+   there (the model slot, shared/spec.md). The code after the switch to
+   32-bit mode and the GDT it reloads the segments from must lie below 4 GiB,
+   so both are copied into a page of loader code below 4 GiB and the loader
+   leaves long mode from there. */
+static uint8_t *low_exit;
+typedef __attribute__((noreturn)) void enter32_fn(uint32_t entry, uint32_t mbi, void *gdtr_p);
+static enter32_fn *enter32_low(void)
+{
+    memcpy(low_exit, gdt, sizeof gdt);
+    gdtr.limit = sizeof gdt - 1;
+    gdtr.base = (uint64_t)low_exit;
+    uint64_t n = (uint64_t)(enter32_end - (const uint8_t *)(uintptr_t)enter32);
+    memcpy(low_exit + 64, (const void *)(uintptr_t)enter32, n);
+    return (enter32_fn *)(uintptr_t)(low_exit + 64);
+}
 
 /* ---- multiboot2 information ---- */
 static uint8_t *mbi;
@@ -482,8 +503,7 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system)
     puts_("LOADER selfos copy=");
     putc_(copy);
     puts_("\n");
-    if ((uint64_t)gdt >> 32)
-        fail("the loader runs above 4 GiB");
+    low_exit = pages_below_4g_as(4096, EFI_LOADER_CODE);
     sector = pages_below_4g(4096);
     ensure_boot_order(image);
     find_disk();
@@ -641,7 +661,5 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system)
             fail("ExitBootServices");
     }
     copy_elf();
-    gdtr.limit = sizeof gdt - 1;
-    gdtr.base = (uint64_t)gdt;
-    enter32(entry, (uint32_t)(uint64_t)mbi, &gdtr);
+    enter32_low()(entry, (uint32_t)(uint64_t)mbi, &gdtr);
 }
