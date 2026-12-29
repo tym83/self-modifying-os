@@ -333,6 +333,14 @@ class Service:
         log(f"{KERNEL_NAMES[k]} SOURCE {path} {name}: {len(body)} bytes")
         self.finish(k, req, image=body.encode(), status=0)
 
+    def base_image(self, k, base, target, gen):
+        """The image of BASE for TARGET and GEN, built once by K's builder."""
+        key = (base, target, gen)
+        cache = self.__dict__.setdefault("_base_images", {})
+        if key not in cache:
+            cache[key] = self.builders[k].build(self.store.tree(base), target, gen)[0]
+        return cache[key]
+
     def do_candidate(self, k, req, box):
         """A candidate written by the author's model: one definition of FILE
         replaced by the code of the answer, then built like a patch."""
@@ -368,6 +376,10 @@ class Service:
             image, tail = b.build(self.store.tree(source), target, gen)
             if image is None:
                 entry["why"] = "build failed: " + tail[-160:]
+            elif image == self.base_image(k, base, target, gen):
+                # the answer rewrote the text but not the machine code: a round
+                # on it would spend hours of the witness on no change
+                entry["why"] = "the candidate builds the same image as its base"
             else:
                 ih = self.store.put_image(image)
                 entry.update(status=0, source=source, image=ih)

@@ -27,6 +27,9 @@ Invariants as they apply to images and sources at milestone 1:
      check in an image;
   8  areas.py: the change's protected areas against the task class;
   9  the shell's interaction rules (6.16) do not exist yet at milestone 1.
+
+Besides the invariants, a changed function of a kernel's C library
+(libsem.py) must give the reference's results on its behaviour tests.
 """
 import argparse
 import json
@@ -40,6 +43,7 @@ SOURCE_TREE = ["Makefile", "boot", "kernels", "shared", "tools"]
 sys.path.insert(0, HERE)
 import areas as areas_mod  # noqa: E402
 import inv2  # noqa: E402
+import libsem  # noqa: E402
 
 
 def corpus_entries(dirs):
@@ -127,6 +131,12 @@ def check(args):
                       f"the protected area {c['protected'][0]}")
     lines.append("inv3 ok" + (" (protected, task class allows)" if c["protected"] else ""))
     lines.append("inv8 ok" + ("" if not c["protected"] else " " + "; ".join(c["protected"])))
+    changed = [tuple(u.split(" ", 1)) for u in c["units"]]
+    kdirs = sorted({k for a in areas["roots"].values() for k in a} | set(libsem.LIBRARIES))
+    lib_lines, why = libsem.check(changed, areas_mod.tree_units(args.candidate, kdirs)[0])
+    lines += lib_lines
+    if why:
+        return reject(why)
     lines.append("inv4 enforced by the lineage owner; inv6 inv7 inv9 n/a at milestone 1")
     lines.append("verdict pass")
     print("\n".join(lines))
