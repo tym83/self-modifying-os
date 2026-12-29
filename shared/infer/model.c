@@ -279,7 +279,7 @@ int infer_chat(struct infer *m, const char *system, const char *user, char *out,
 }
 
 /* Where a small model starts to repeat itself inside the first fenced
-   block: the start of a top-level form beginning with "(def" that equals an
+   block (or in the answer, while it has no fence): the start of a top-level form beginning with "(def" that equals an
    earlier one of the block, or -1. SmolLM2 1.7B wrote the same defun
    fourteen times until the token limit (scenario 15); the first copy is the
    answer, and the time of the rest is saved. */
@@ -287,8 +287,8 @@ static int repeated_form(const char *out, int len)
 {
     int i = 0;
     while (i + 2 < len && !(out[i] == '`' && out[i + 1] == '`' && out[i + 2] == '`')) i++;
-    if (i + 2 >= len) return -1;
-    while (i < len && out[i] != '\n') i++;
+    if (i + 2 >= len) i = 0; /* no fence (yet): the answer is the code */
+    else while (i < len && out[i] != '\n') i++;
     int fs[32], fe[32], nf = 0, depth = 0, start = -1;
     for (; i < len; i++) {
         char ch = out[i];
