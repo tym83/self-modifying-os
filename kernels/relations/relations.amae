@@ -318,7 +318,10 @@ soul host is on cpu 1
     durable cur = [0, 0, 0, -1, bytes 0]
     while 1
         ran = st["steps"]
-        perform host_turn with st, 200000 into st
+        # at most ~800k fuel of the current event per turn: about 0.95 s
+        # at the ~850k wasm instructions a second of QEMU TCG, inside the
+        # 1.25 s step budget (kernel.md 8.2)
+        perform host_turn with st, 800000 into st
         # letters for the rings, in pieces a letter between worlds can carry
         durable i = 1
         while i <= length of st["out"]
@@ -353,7 +356,9 @@ soul host is on cpu 1
             send heartbeat ["want"]
             asked = 1
         end
-        if st["steps"] == ran or letters from heartbeat > 0
+        # an unfinished event goes on at once; letters that came meanwhile
+        # are taken in between and wait for its end
+        if (st["steps"] == ran and st["busy"] == 0) or letters from heartbeat > 0
             # one batch: letters in pieces, then the tick
             receive from heartbeat into msg
             while msg[1] != "tick"
@@ -373,7 +378,9 @@ soul host is on cpu 1
             end
             asked = 0
             st["hears"] = msg[3]
-            perform host_poll with st, msg[2] into st
+            if st["busy"] == 0
+                perform host_poll with st, msg[2] into st
+            end
         end
     end
 end

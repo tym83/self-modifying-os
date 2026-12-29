@@ -20,7 +20,8 @@ Scenarios:
          relations kernel's interpreter, without tasks: the time to load
          it, and the fuel and the time of each amae_step from the STEP
          lines, judged by the 1.25 s a step may take (Amae's
-         docs/design/kernel.md 8.2).
+         docs/design/kernel.md 8.2). A heavy event runs in parts of
+         bounded fuel, one STEP line each, so every line is judged.
 
 Every verdict rests on the serial logs and on guest memory read over QMP.
 """
@@ -223,11 +224,18 @@ def scenario_speed(minutes=int(os.environ.get("M0B_SPEED_MINUTES", "40"))):
         ms = sorted(t for _, _, t in later)
         rate = sum(fuel) / max(1, sum(ms)) * 1000
         med = lambda v: v[len(v) // 2] if v else None  # noqa: E731
+        # an event heavier than one step's fuel runs in parts, one STEP line each;
+        # the line of its last part carries the whole event's fuel and time
+        events = [re.search(r" done=1 event_fuel=(\d+) event_ms=(\d+)", l) for l in m.com[3].lines()
+                  if l.startswith("STEP kernel=relations ")]
+        events = [(int(x.group(1)), int(x.group(2))) for x in events if x][1:]
+        heaviest = max(events, default=None)
         graph = [l for l in m.com[2].lines() if l.startswith("PROTOCOL kernel=graph says")]
         relations = [l for l in m.com[3].lines() if l.startswith("PROTOCOL kernel=relations says")]
         detail = (f"{len(steps)} steps in {minutes} min; start event fuel={steps[0][1] if steps else None} "
                   f"ms={steps[0][2] if steps else None}; later steps: median fuel={med(fuel)} max={fuel[-1:]} "
-                  f"median ms={med(ms)} max={ms[-1:]}; {rate:.0f} wasm instructions/s through the host; "
+                  f"median ms={med(ms)} max={ms[-1:]}; {len(events)} later events, the heaviest fuel={heaviest and heaviest[0]} "
+                  f"ms={heaviest and heaviest[1]} in {len(later)} parts in all; {rate:.0f} wasm instructions/s through the host; "
                   f"protocol lines: graph {len(graph)}, relations {len(relations)}")
         m0.report("speed 2 every amae_step within 1.25 s", bool(later) and ms[-1] <= 1250, detail)
     finally:

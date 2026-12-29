@@ -2,15 +2,16 @@
 # machinery under it (shared/spec.md sections 6, 10 and 11; Amae
 # docs/design/kernel.md 6.8). The module is the WebAssembly image the
 # partition table lists as IMAGE_PROTOCOL; lib/wasm.amae runs it, one event
-# per amae_step, with fuel per pass, so the rings and the heartbeat are
-# served between passes. The machinery is the requesting side of
+# per amae_step. A heavy event runs in parts of at most the fuel host_turn is
+# given, one part per turn, so the soul serves its letters between parts and
+# no part outlasts the step budget (kernel.md 8.2). The machinery is the requesting side of
 # shared/machine/machinery.h: the relations kernel never owns the lineage
 # disk (by role matching it never leads), so every lineage and slot request
 # goes to the leader as a TYPE_MACHINE_REQ letter, and BUILD and CHECK
 # records are completed first through this kernel's own build mailbox.
 #
 #   perform host_open with id into st           the module, started; st["on"] 0 without one
-#   perform host_turn with st, fuel into st     at most one event, then the letters out
+#   perform host_turn with st, fuel into st     at most `fuel` of one event; its letters out when it ends
 #   perform host_letter with st, from, lk, type, payload into st
 #   perform host_poll with st, tk into st      the machinery, once a timer tick
 #
@@ -18,8 +19,10 @@
 # host's debt in lib/wasm.amae's layout, "answers" answers to deliver,
 # "incoming" letters the debt has no room for, "requests" this kernel's
 # machine requests, "out" letters for the rings ([to, kind, type, payload]),
-# "deaf" 1 while the leader answers nothing (the deaf rule), and the
-# event being run, "ev", while a step lasts across passes.
+# "deaf" 1 while the leader answers nothing (the deaf rule), the event
+# being run, "ev", and "busy" 1 while it is unfinished: then no new event,
+# letter or answer goes into the module and host_poll is not run, so
+# requests the event makes leave when it ends, as when it ran in one part.
 #
 # lib/wasm.amae answers every request at once with -38 (it has no lineage
 # store) and keeps no request's bytes or second argument in the debt, so
@@ -223,7 +226,7 @@ end
 # it runs.
 ritual host_open self_id
     durable me_ = self_id
-    durable s = {"on": 0, "answers": [], "incoming": [], "requests": [], "out": [], "deaf": 0, "since": 0, "fwd_leader": -1, "mail_next": 0, "ev": bytes 0, "steps": 0, "used": 0, "hears": 1 shl self_id}
+    durable s = {"on": 0, "answers": [], "incoming": [], "requests": [], "out": [], "deaf": 0, "since": 0, "fwd_leader": -1, "mail_next": 0, "ev": bytes 0, "steps": 0, "used": 0, "busy": 0, "parts": 0, "ev_used": 0, "ev_began": 0, "hears": 1 shl self_id}
     durable t = region "partition table"
     durable base = -1
     durable size = 0
@@ -301,14 +304,21 @@ ritual host_open self_id
     s["ev"] = e
     s["on"] = 1
     perform host_step with s, 1000000000 into s
+    while s["on"] == 1 and s["busy"] == 1
+        perform host_step with s, 1000000000 into s
+    end
     if s["on"] == 1
         say "PROTOCOL kernel=relations start rc=0 bytes=" + size
     end
     give back s
 end
 
-# Delivers s["ev"]: amae_alloc, the bytes into memory, amae_step, then the
-# debt settled. Runs to the end of the step (the fuel only meters it here).
+# Delivers s["ev"] in parts of at most `fuel`: amae_alloc, the bytes into
+# memory and amae_step in the first part; when the fuel runs out the call
+# waits in s["inst"] with its stack, s["busy"] is 1 and the next part goes on
+# from there. Only the part that finishes the event settles the debt and
+# takes the module's letters out, so a peer sees the event's answers when
+# the whole event has run, as if it had run in one part.
 ritual host_step st, fuel
     durable s = st
     durable fuel = fuel
@@ -317,47 +327,59 @@ ritual host_step st, fuel
     durable used = s["used"]
     durable f = 0
     durable r = []
-    perform host_export with s["m"], "616d61655f616c6c6f63" into f
-    perform host_call with s, f, [length of e], fuel into r
-    s = r[1]
-    if r[2] != 1
-        say "PROTOCOL kernel=relations error status=" + r[2] + " in amae_alloc"
-        s["on"] = 0
-        give back s
-    end
-    durable ptr = r[3]
-    durable inst = s["inst"]
-    if ptr + length of e > length of inst[1]
-        say "PROTOCOL kernel=relations error amae_alloc gave " + ptr
-        s["on"] = 0
-        give back s
-    end
-    durable mem = inst[1]
-    copy (length of e) from e at 0 to mem at ptr
-    perform wasm_memory_set with inst, mem into inst
-    mem = bytes 0
-    s["inst"] = inst
-    if u32 0 of e == 3
-        durable d = s["debt"]
-        put u32 0 at 160 in d
-        s["debt"] = d
-    end
-    perform host_export with s["m"], "616d61655f73746570" into f
-    perform host_call with s, f, [ptr, length of e], fuel into r
-    s = r[1]
-    while r[2] == 5
-        perform host_resume with s, fuel into r
+    if s["busy"] == 0
+        s["ev_used"] = used
+        s["ev_began"] = began
+        s["parts"] = 0
+        perform host_export with s["m"], "616d61655f616c6c6f63" into f
+        perform host_call with s, f, [length of e], fuel into r
         s = r[1]
+        if r[2] != 1
+            say "PROTOCOL kernel=relations error status=" + r[2] + " in amae_alloc"
+            s["on"] = 0
+            give back s
+        end
+        durable ptr = r[3]
+        durable inst = s["inst"]
+        if ptr + length of e > length of inst[1]
+            say "PROTOCOL kernel=relations error amae_alloc gave " + ptr
+            s["on"] = 0
+            give back s
+        end
+        durable mem = inst[1]
+        copy (length of e) from e at 0 to mem at ptr
+        perform wasm_memory_set with inst, mem into inst
+        mem = bytes 0
+        s["inst"] = inst
+        if u32 0 of e == 3
+            durable d = s["debt"]
+            put u32 0 at 160 in d
+            s["debt"] = d
+        end
+        perform host_export with s["m"], "616d61655f73746570" into f
+        perform host_call with s, f, [ptr, length of e], fuel into r
+    else
+        perform host_resume with s, fuel into r
     end
+    s = r[1]
+    s["parts"] = s["parts"] + 1
+    durable n = s["steps"] + 1
+    # the cost of one part, for the interpreter's budget (kernel.md 8.2)
+    durable said_ = "STEP kernel=relations n=" + n + " event=" + (u32 0 of e) + " fuel=" + (s["used"] - used) + " ms=" + whole of ((now - began) * 1000) + " part=" + s["parts"]
+    if r[2] == 5
+        s["busy"] = 1
+        say said_ + " done=0"
+        give back s
+    end
+    s["busy"] = 0
     durable result = r[3]
     if r[2] != 1
         say "PROTOCOL kernel=relations error status=" + r[2] + " trap=" + s["inst"][9]
         s["on"] = 0
         give back s
     end
-    s["steps"] = s["steps"] + 1
-    # the cost of one event, for the interpreter's budget (kernel.md 8.2)
-    say "STEP kernel=relations n=" + s["steps"] + " event=" + (u32 0 of e) + " fuel=" + (s["used"] - used) + " ms=" + whole of ((now - began) * 1000)
+    s["steps"] = n
+    say said_ + " done=1 event_fuel=" + (s["used"] - s["ev_used"]) + " event_ms=" + whole of ((now - s["ev_began"]) * 1000)
     if result >= 2 and result < 256
         say "PROTOCOL kernel=relations error result=" + result
         s["on"] = 0
@@ -426,6 +448,12 @@ ritual host_turn st, fuel
     durable s = st
     durable fuel = fuel
     if s["on"] != 1
+        give back s
+    end
+    # an unfinished event goes on before anything new is taken: letters
+    # wait in s["incoming"], answers in s["answers"]
+    if s["busy"] == 1
+        perform host_step with s, fuel into s
         give back s
     end
     # letters that had no room in the debt
