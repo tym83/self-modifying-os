@@ -439,8 +439,8 @@ class Service:
                 # on it would spend hours of the witness on no change
                 entry["why"] = ("the candidate builds the same image as its base: your code compiles to the same "
                                 "machine code as the original; change the algorithm, not the names or the layout")
-            elif (lib_why := self.library_behaviour(path, name, new_text, lang)):
-                # the witness's checker would reject it (tools/checker/libsem.py);
+            elif (lib_why := self.library_behaviour(path, name, new_text, lang, self.store.tree(source))):
+                # the witness's checker would reject it (tools/checker/libsem.py, lispsem.py);
                 # the author hears it now and the next candidate can do better
                 entry["why"] = lib_why
             else:
@@ -462,10 +462,11 @@ class Service:
                     image_hash=bytes.fromhex(entry["image"]), tool_hash=self.builders[k].tool_hash,
                     image_size=len(self.store.image(entry["image"])))
 
-    def library_behaviour(self, path, name, text, lang):
-        """The checker's behaviour test of a library function (from the seed
-        tree, as the witness runs it): None, or why the candidate fails it."""
-        if lang != "c":
+    def library_behaviour(self, path, name, text, lang, tree):
+        """The checker's behaviour test of a library function or of a Lisp
+        function of the graph kernel (from the seed tree, as the witness runs
+        it): None, or why the candidate fails it."""
+        if lang not in ("c", "lisp"):
             return None
         if self.checker_dir not in sys.path:
             sys.path.insert(0, self.checker_dir)
@@ -474,8 +475,14 @@ class Service:
         keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
         try:
             import libsem
+            import lispsem
         finally:
             sys.dont_write_bytecode = keep
+        if lang == "lisp":
+            if not path.startswith(lispsem.KERNEL_DIR + "/") or name not in lispsem.TESTS:
+                return None
+            why = lispsem.check_tree(tree, name)
+            return f"behaviour: {why}" if why else None
         if path not in libsem.LIBRARIES.values() or name not in libsem.TESTS:
             return None
         _, body = codemod.show(text, name, lang)
