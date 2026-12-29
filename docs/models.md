@@ -1,6 +1,6 @@
 # Models
 
-The seed carries three small models of three different families, one per kernel, and they run on the CPU through ggml inside the kernels (design 6.11). This document records how they were chosen: what was measured, the results, the choice, the smaller sizes of the same families that the QEMU stand runs, and what this means for the first machine (design section 16, question 1). The pins are in `tools/models.lock`.
+The seed carries three small models of three different families, one per kernel, and they run on the CPU through ggml inside the kernels (design 6.11). This document records how they were chosen: what was measured, the results, the choice, the smaller models of the same families that the QEMU stand runs, and what this means for the first machine (design section 16, question 1). The pins are in `tools/models.lock`.
 
 ## What was measured
 
@@ -43,9 +43,11 @@ The rule was: rank the families by their best model's passed tasks, then by buil
 
 | Kernel | Seed model (first machine) | Stand model (QEMU) | Licence |
 |---|---|---|---|
-| time (C) | SmolLM3 3B, Q4_K_M | SmolLM2 360M Instruct, Q8_0 | Apache-2.0 |
-| graph (Lisp) | Qwen2.5-Coder 3B Instruct, Q4_K_M | Qwen2.5-Coder 0.5B Instruct, Q8_0 | Qwen research licence (3B), Apache-2.0 (0.5B) |
-| graph-b, later the relations kernel | Granite 4.0 1B, Q4_K_M | Granite 4.0 350M, Q8_0 | Apache-2.0 |
+| time (C) | SmolLM3 3B, Q4_K_M | SmolLM2 1.7B Instruct, Q4_K_M | Apache-2.0 |
+| graph (Lisp) | Qwen2.5-Coder 3B Instruct, Q4_K_M | Qwen2.5-Coder 1.5B Instruct, Q4_K_M | Qwen research licence (3B), Apache-2.0 (1.5B) |
+| graph-b, later the relations kernel | Granite 4.0 1B, Q4_K_M | Granite 4.0 1B, Q4_K_M | Apache-2.0 |
+
+Since the stand got KVM, it runs the models of this table (see "Sizes on the stand"); before that it ran the smallest model of each family: SmolLM2 360M, Qwen2.5-Coder 0.5B and Granite 4.0 350M.
 
 Qwen2.5-Coder 3B passed the most tasks (5) and SmolLM3 3B came second (4, with the most C passes, so it writes for the C kernel). The third place was close. Ministral 3B passed two tasks but built only three answers of twenty, and its family has no smaller model for the stand. Llama 3.2 3B and both Granite models passed one task each; Llama built one answer more, but the smallest Llama needs 7.2 seconds per prompt token in the emulator, five times as long as Granite 350M, and its licence is not an open-source one. Granite takes the third kernel. Of the two Granite models with one pass, the 1B model is chosen: it is half the size of the 3B model and finished the tasks in less than half the time. Gemma 3 1B passed nothing.
 
@@ -53,7 +55,7 @@ The three seed models together need at most 2.8 GB at a time, because the author
 
 ## Sizes on the stand
 
-The stand has no KVM, so its QEMU machine emulates every instruction (TCG). The cost of the in-kernel runner under emulation was measured with `qemu-x86_64 -cpu max` on one thread, with the runner built for x86-64-v2 (SSE4.2), which is faster under TCG than the AVX2 build (149 s and 177 s for the same 20 tokens):
+At first the stand had no KVM, so its QEMU machine emulated every instruction (TCG). The cost of the in-kernel runner under emulation was measured with `qemu-x86_64 -cpu max` on one thread, with the runner built for x86-64-v2 (SSE4.2), which is faster under TCG than the AVX2 build (149 s and 177 s for the same 20 tokens):
 
 | Model | Prompt, s per token | Generation, s per token |
 |---|---|---|
@@ -62,7 +64,15 @@ The stand has no KVM, so its QEMU machine emulates every instruction (TCG). The 
 | qwen2.5-coder-0.5b | 2.4 | 4.4 |
 | llama-3.2-1b | 7.2 | not measured |
 
-A candidate of 200 tokens therefore takes about ten minutes to write in the emulator, and a round with three candidates and a review takes one to two hours. The stand runs the smallest model of each chosen family; the kernels on the first machine run the seed set. Both sets are pinned in `tools/models.lock`; `make MODEL_SET=seed` builds kernels with the seed pins.
+A candidate of 200 tokens therefore took about ten minutes to write in the emulator, and a round with three candidates and a review took one to two hours, so the stand ran the smallest model of each chosen family: SmolLM2 360M, Qwen2.5-Coder 0.5B and Granite 4.0 350M.
+
+These models did not carry scenario 15 through a single round. In its run on the KVM stand the first round was rejected because the chosen memmove gave wrong results, and the next three rounds were aborted because no candidate could be used: the answers only changed the layout of the code and compiled to the same machine code, called functions that lispc does not have (`min`), assigned to a function call (`setf` of `(self-b)`) or did not define the function at all. After three aborted rounds in a row the protocol paused the rounds.
+
+The stand machine now runs under KVM, and there the runner is built for AVX2 (x86-64-v3; the Makefile picks it when `SELFOS_ACCEL=kvm`, and keeps SSE4.2 for TCG). Under KVM the first candidate of a round, 463 prompt tokens and 136 answer tokens of Qwen2.5-Coder 1.5B, took 797 s with the SSE4.2 build and 64 s with the AVX2 build, with the same answer, because ggml has no fast SSE path for Q4_K weights. With this speed the stand moved to the next size of each family: SmolLM2 1.7B for time, Qwen2.5-Coder 1.5B for graph and Granite 4.0 1B, the seed model itself, for graph-b. All three passed at least one task of the measurement above, where none of the smaller three passed any. The small models stay pinned in `tools/models.lock` as measured models.
+
+The larger models need a larger model slot. SmolLM2 1.7B has no grouped-query attention: every layer keeps keys and values of all 32 heads, so with the 2048-token context of the runner its KV cache takes 768 MiB in single precision, and the compute buffers of one batch need several hundred MiB more, besides 1 GB of weights. A q35 machine keeps at most 2.75 GiB of RAM below its PCI hole, so the slot's region moved above 4 GiB, to 4-7 GiB (`MODEL_BASE` and `MODEL_SIZE` in `shared/spec.md`), and the stand machine has 5.25 GiB. Only the slot's 2 MiB scratch, where the handoff writes the model CPU's first page tables, stack and boot info, stays below 4 GiB, because the handoff's trampoline loads that page table in 32-bit mode.
+
+The kernels on the first machine run the seed set. Both sets are pinned in `tools/models.lock`; `make MODEL_SET=seed` builds kernels with the seed pins.
 
 ## The runner inside the kernels
 
