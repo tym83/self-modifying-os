@@ -184,9 +184,12 @@ def scenario_restart():
     try:
         m.com[1].wait(r"^HB kernel=time .*hears=time,graph,relations", 400)
         time.sleep(5)
+        # generation 2 can boot only after the halt, and it boots a second or
+        # two after graph prints its SLOT line, often before this test reads
+        # that line: COM3 is searched from the halt on
+        n = len(m.com[3].items)
         m.send(1, "halt\r")
         _, slot = m.com[2].wait(r"^SLOT kernel=graph start subject=relations slot=\d gen=2 rc=\d+", 2400)
-        n = len(m.com[3].items)
         i, seen = m.com[3].wait(r"^(BOOT kernel=relations gen=2 .*|STOP kernel=relations .*)", 120, n)
         detail = f"{line((0, slot))} | {seen and seen.group(0)}"
         if seen and seen.group(0).startswith("STOP"):
