@@ -216,9 +216,12 @@ static void record_summary(const struct so_lineage_record *prev, struct so_linea
     else if (r->kind == SO_LIN_LEAD) { r->sum_leader = r->author; r->sum_standby = r->witness; }
 }
 
+/* A generation number comes back after a rollback: the next accepted round
+   gets it again with another image. The newest record of the number is the
+   one the lineage means. */
 static const struct mach_generation *generation_find(unsigned k, uint32_t gen)
 {
-    for (uint32_t i = 0; i < owner.ngen[k]; i++)
+    for (uint32_t i = owner.ngen[k]; i-- > 0;)
         if (owner.gens[k][i].generation == gen) return &owner.gens[k][i];
     return 0;
 }
@@ -391,6 +394,18 @@ static int64_t slot_load(unsigned k, unsigned s, const struct mach_generation *g
     return (int64_t)h.size;
 }
 
+/* Whether slot s holds generation g: the number alone is not enough, since
+   a slot may keep an image of the same number that was rolled back. */
+static int slot_holds(unsigned k, unsigned s, const struct mach_generation *g)
+{
+    uint64_t lba = SO_DISK_SLOT_LBA + (2ull * k + s) * SO_DISK_SLOT_SECTORS;
+    if (disk_read(lba, owner.sector, 1)) return 0;
+    struct so_slot_header h;
+    mach_copy(&h, owner.sector, sizeof h);
+    return h.magic == SO_SLOT_MAGIC && h.kernel == k && h.generation == g->generation && h.size == g->size &&
+           mach_same(h.hash, g->image, 32);
+}
+
 /* ---- the build mailbox (section 11), this kernel's own ---- */
 static volatile struct so_build_mailbox *mailbox(void)
 {
@@ -458,7 +473,7 @@ static int32_t owner_slot_start(unsigned k, uint32_t gen, uint32_t *cpus)
     if (!g) return -(int32_t)SO_LINEAGE_ENOENT;
     int s = -1;
     for (unsigned i = 0; i < 2; i++)
-        if (owner.cell[k].generation[i] == gen) s = (int)i;
+        if (owner.cell[k].generation[i] == gen && slot_holds(k, i, g)) s = (int)i;
     if (s < 0) {
         int32_t rc = slot_install(k, g);
         if (rc) return rc;

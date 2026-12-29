@@ -242,6 +242,37 @@ def scenario_probation(name, patch, label):
                   f" graph partition holds graph-g1: {img[0]}; slot cell active={cells[1]['active']}")
 
 
+def scenario_reaccept():
+    """Check 16b: after a rollback the next accepted round gets the same
+    generation number with another image. The kernel starts that image, not
+    the rolled-back one that still sits in the inactive slot (scenario 15,
+    run 6: an accepted strcmp booted the rolled-back memmove image)."""
+    m = Machine("reaccept", [task(2, "crash-30s", probation=60), task(2, "graph-rule")]).start()
+    try:
+        m.until(lambda: m.said(r"rollback-by-init status=(-?\d+)"), 2 * 3600, "rollback")
+        m.until(lambda: recs(m.live_chain(), "LIN_PROBATION", decision=S["PROBATION_PASSED"]), 2 * 3600,
+                "the second generation 2 passes probation")
+        _, greet = m.com[2].wait(r"^GREET kernel=graph gen=2 rule=shell-greet", 30)
+        acc = recs(m.live_chain(), "LIN_DECISION", decision=S["DECIDE_ACCEPT"])
+        cand = m1a.store_image(acc[-1]["image_hash"].hex()) if len(acc) == 2 else None
+        img = m1a.running_image(m.qmp, cand) if cand else (False, None, None)
+    finally:
+        m.stop()
+    chain, problem = m.chain()
+    lead, cells = m.cells()
+    acc = recs(chain, "LIN_DECISION", decision=S["DECIDE_ACCEPT"])
+    rb = recs(chain, "LIN_PROBATION", decision=S["PROBATION_ROLLED_BACK"])
+    ok_pass = recs(chain, "LIN_PROBATION", decision=S["PROBATION_PASSED"])
+    two = len(acc) == 2 and all(r["generation"] == 2 for r in acc) and acc[0]["image_hash"] != acc[1]["image_hash"]
+    ok = (problem is None and two and rb and ok_pass and greet and img[0]
+          and chain[-1]["sum_generation"][1] == 2 and cells[1]["probation"] == 0)
+    m0.report("16b a generation number reused after a rollback starts its own image", bool(ok),
+              f"accepted generations {[r['generation'] for r in acc]} with images "
+              f"{[r['image_hash'].hex()[:16] for r in acc]}; rolled back {len(rb)}, passed {len(ok_pass)}; "
+              f"{greet and greet.group(0)}; QMP: graph partition holds the second image: {img[0]}; slot cell "
+              f"active={cells[1]['active']} generations={cells[1]['generation']}")
+
+
 def scenario_silent_witness():
     """Checks 22 and 23 with the protocol: the witness's builder hangs; the
     author aborts the round on the step limit and wounds the witness; no
@@ -638,6 +669,7 @@ def main():
                   "17 beating but masked kernel rolled back by the protocol"])),
               ("version", lambda: scenario_probation("version", "letter-version", [
                   "24 letters of an unknown protocol version: the generation is rolled back"])),
+              ("reaccept", scenario_reaccept),
               ("silent", scenario_silent_witness), ("halted", scenario_halted_leader),
               ("substitute", scenario_substitute), ("powercut", scenario_powercut),
               ("dispute", scenario_dispute), ("journal", scenario_journal), ("deaf", scenario_deaf),
