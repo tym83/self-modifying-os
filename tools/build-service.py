@@ -25,6 +25,7 @@ import hashlib
 import json
 import mmap
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -123,6 +124,7 @@ class Builder:
         self.bin = os.path.join(self.dir, "toolchain", "bin")
         self.work = os.path.join(self.dir, "work")
         self.sbcl_home = os.path.join(self.dir, "toolchain", "lib", "sbcl")
+        self.last_log = ""
         self.install()
         self.tool_hash = self.manifest_hash()
 
@@ -195,9 +197,28 @@ class Builder:
         p = subprocess.run(["nice", "make", "-j4", name], cwd=self.work, env=self.env(), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
         tail = p.stdout[-400:]
+        self.last_log = p.stdout
         if p.returncode:
             return None, tail
         return open(os.path.join(self.work, name), "rb").read(), tail
+
+
+def first_error(log):
+    """The first line of a build log that says what is wrong, without the
+    path in front: what the author's next candidate is told."""
+    lines = [x.strip() for x in log.splitlines() if x.strip()]
+    for x in lines:
+        if x.startswith("lispc:"):
+            return x
+    for x in lines:
+        m = re.match(r"^\S+?:\d+(?::\d+)?: (?:fatal )?error: (.*)$", x)
+        if m:
+            return "error: " + m.group(1)
+    for x in lines:
+        if re.search(r"\berror\b", x, re.I) and not x.startswith(("make", "cc1:")):
+            return x
+    rest = [x for x in lines if not x.startswith(("make", "cc1:"))]
+    return rest[-1] if rest else "the build failed without a message"
 
 
 class Service:
@@ -374,7 +395,8 @@ class Service:
         entry = {"task": task, "technique": technique, "code": block, "status": 1, "why": ""}
         names = codemod.defined_names(block, lang)
         if name not in names:
-            entry["why"] = f"the answer does not define {name}"
+            whole = f"(defun {name} ...)" if lang == "lisp" else f"the whole C function {name}"
+            entry["why"] = f"the answer does not define {name}; write {whole} with the same name and arguments"
         else:
             tmp = os.path.join(self.store.path, f"cand-{k}-{req}")
             shutil.rmtree(tmp, ignore_errors=True)
@@ -391,12 +413,19 @@ class Service:
             log(f"{KERNEL_NAMES[k]} CANDIDATE target={KERNEL_NAMES[target]} gen={gen} {path} {name} "
                 f"technique={technique} source={source[:16]}")
             image, tail = b.build(self.store.tree(source), target, gen)
+            lib_why = None
             if image is None:
-                entry["why"] = "build failed: " + tail[-160:]
+                entry["why"] = "build failed: " + first_error(b.last_log)[:200]
+                entry["log"] = tail
             elif image == self.base_image(k, base, target, gen):
                 # the answer rewrote the text but not the machine code: a round
                 # on it would spend hours of the witness on no change
-                entry["why"] = "the candidate builds the same image as its base"
+                entry["why"] = ("the candidate builds the same image as its base: your code compiles to the same "
+                                "machine code as the original; change the algorithm, not the names or the layout")
+            elif (lib_why := self.library_behaviour(path, name, new_text, lang)):
+                # the witness's checker would reject it (tools/checker/libsem.py);
+                # the author hears it now and the next candidate can do better
+                entry["why"] = lib_why
             else:
                 ih = self.store.put_image(image)
                 entry.update(status=0, source=source, image=ih)
@@ -415,6 +444,20 @@ class Service:
         self.finish(k, req, status=0, source_hash=bytes.fromhex(entry["source"]),
                     image_hash=bytes.fromhex(entry["image"]), tool_hash=self.builders[k].tool_hash,
                     image_size=len(self.store.image(entry["image"])))
+
+    def library_behaviour(self, path, name, text, lang):
+        """The checker's behaviour test of a library function (from the seed
+        tree, as the witness runs it): None, or why the candidate fails it."""
+        if lang != "c":
+            return None
+        if self.checker_dir not in sys.path:
+            sys.path.insert(0, self.checker_dir)
+        import libsem
+        if path not in libsem.LIBRARIES.values() or name not in libsem.TESTS:
+            return None
+        _, body = codemod.show(text, name, lang)
+        why = libsem.check_unit(name, body)
+        return f"library behaviour: {why}" if why else None
 
     def do_check(self, k, req, box):
         source, ih = box["source_hash"].hex(), box["image_hash"].hex()

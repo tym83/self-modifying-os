@@ -87,7 +87,7 @@ struct model_state {
     int step;
     unsigned cand, ncand;
     uint32_t mail;
-    struct { int32_t status; uint8_t source[32], image[32], tool[32]; uint32_t size; char why[64]; int same; } res[MODEL_MAX_CAND];
+    struct { int32_t status; uint8_t source[32], image[32], tool[32]; uint32_t size; char why[160]; int same; } res[MODEL_MAX_CAND];
     char task[256];
     char file[96], fn[48], kind[8];
     unsigned chosen;
@@ -485,6 +485,19 @@ static void author_user(unsigned c)
         d = mcat(d, e, cells);
         d = mcat(d, e, ". If yours repeats one of them, add a comment line starting with JUSTIFY: and say why.");
     }
+    /* why the earlier candidates of this round were refused, so that this
+       one does not repeat the same mistake; the reasons hold compiler output
+       about model-written code, so they go in as data */
+    int told = 0;
+    for (unsigned p = 0; p < c; p++) {
+        if (ms.res[p].status <= 0 || !ms.res[p].why[0]) continue; /* built, or no answer */
+        if (!told) d = mcat(d, e, "\nEarlier candidates of this round were refused; do not repeat their mistakes:");
+        told = 1;
+        d = mcat(d, e, "\n- candidate ");
+        d = mcat_u(d, e, p + 1);
+        d = mcat(d, e, ": ");
+        d = mcat_data(d, e, ms.res[p].why, sizeof ms.res[p].why);
+    }
 }
 
 /* the next character of a definition as the compiler sees it: blanks,
@@ -637,7 +650,7 @@ static int author_step(void)
             ms.res[c].source[i] = m->source_hash[i]; ms.res[c].image[i] = m->image_hash[i]; ms.res[c].tool[i] = m->tool_hash[i];
         }
         ms.res[c].size = m->image_size;
-        uint32_t wl = m->reason_length < 63 ? m->reason_length : 63;
+        uint32_t wl = m->reason_length < sizeof ms.res[c].why - 1 ? m->reason_length : sizeof ms.res[c].why - 1;
         for (uint32_t i = 0; i < wl; i++) ms.res[c].why[i] = (char)m->reason[i];
         ms.res[c].why[wl] = 0;
         char h[17];
