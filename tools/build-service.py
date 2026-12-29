@@ -127,32 +127,49 @@ class Builder:
         self.tool_hash = self.manifest_hash()
 
     def install(self):
-        if os.path.exists(os.path.join(self.dir, "toolchain", "MANIFEST")):
+        """Copy the toolchain into a directory of this process and rename it
+        into place: a service started while another is still copying (the
+        tests restart the service right after boot) must neither see nor
+        trip over a half-made copy."""
+        final = os.path.join(self.dir, "toolchain")
+        if os.path.exists(os.path.join(final, "MANIFEST")):
             return
-        os.makedirs(self.bin, exist_ok=True)
+        os.makedirs(self.dir, exist_ok=True)
+        top = os.path.join(self.dir, f"toolchain.tmp-{os.getpid()}")
+        shutil.rmtree(top, ignore_errors=True)
+        bin_ = os.path.join(top, "bin")
+        os.makedirs(bin_)
         for t in TOOLS:
-            shutil.copy2(os.path.realpath(shutil.which(t)), os.path.join(self.bin, t))
+            shutil.copy2(os.path.realpath(shutil.which(t)), os.path.join(bin_, t))
         # gcc is relocatable: it finds cc1 in bin/../libexec/gcc/<triple>/<version>
         # and its headers and crt files in bin/../lib/gcc/<triple>/<version>
         libexec = os.path.dirname(subprocess.check_output(["gcc", "-print-prog-name=cc1"], text=True).strip())
         libgcc = os.path.dirname(subprocess.check_output(["gcc", "-print-libgcc-file-name"], text=True).strip())
         triple_ver = os.path.relpath(libexec, os.path.dirname(os.path.dirname(libexec)))
-        top = os.path.join(self.dir, "toolchain")
         shutil.copytree(libexec, os.path.join(top, "libexec", "gcc", triple_ver), symlinks=True, dirs_exist_ok=True)
         shutil.copytree(libgcc, os.path.join(top, "lib", "gcc", triple_ver), symlinks=True, dirs_exist_ok=True)
-        os.makedirs(self.sbcl_home, exist_ok=True)
+        sbcl_home = os.path.join(top, "lib", "sbcl")
+        os.makedirs(sbcl_home, exist_ok=True)
         core = subprocess.check_output(["sbcl", "--noinform", "--non-interactive", "--eval",
                                         "(progn (princ sb-ext:*core-pathname*) (terpri))"], text=True).strip()
-        shutil.copy2(core, os.path.join(self.sbcl_home, "sbcl.core"))
+        shutil.copy2(core, os.path.join(sbcl_home, "sbcl.core"))
         lines = []
-        for dirpath, _, names in sorted(os.walk(os.path.join(self.dir, "toolchain"))):
+        for dirpath, _, names in sorted(os.walk(top)):
             for n in sorted(names):
                 p = os.path.join(dirpath, n)
                 if os.path.isfile(p) and n != "MANIFEST":
-                    rel = os.path.relpath(p, os.path.join(self.dir, "toolchain"))
+                    rel = os.path.relpath(p, top)
                     lines.append(f"{hashlib.sha256(open(p, 'rb').read()).hexdigest()}  {rel}")
-        with open(os.path.join(self.dir, "toolchain", "MANIFEST"), "w") as f:
+        with open(os.path.join(top, "MANIFEST"), "w") as f:
             f.write(f"builder {KERNEL_NAMES[self.kernel]}\n" + "\n".join(lines) + "\n")
+        if os.path.exists(final) and not os.path.exists(os.path.join(final, "MANIFEST")):
+            shutil.rmtree(final)  # left by a service killed before the rename existed
+        try:
+            os.rename(top, final)
+        except OSError:
+            # another service renamed its complete copy first; the copies
+            # are of the same files, so its manifest names the same builder
+            shutil.rmtree(top)
 
     def manifest_hash(self):
         return hashlib.sha256(open(os.path.join(self.dir, "toolchain", "MANIFEST"), "rb").read()).digest()
