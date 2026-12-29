@@ -41,7 +41,6 @@ MODEL_SET = os.environ.get("M2_MODEL_SET", "stand")
 DISKS = os.path.join(BUILD, "m2-models")
 KERNELS = ("time", "graph", "graphb")
 MODEL_BASE = S["MODEL_BASE"]
-MODEL_SCRATCH = 0x100000
 
 
 def lock_models():
@@ -77,10 +76,11 @@ class Machine(m1b.Machine):
     """A milestone 1B machine with the model disks, the model slot's CPU and
     the memory the slot needs."""
 
-    # the model slot ends at 0xA8000000; q35 keeps all memory below 4 GiB
-    # only while it is under 0xB0000000 (from 0xB0000000 on, low memory stops
-    # at 2 GiB), and the firmware takes the top of low memory for itself
-    MEM = "2800M"
+    # q35 puts the first 2 GiB below 4 GiB and the rest from 4 GiB on once
+    # the memory reaches 0xB0000000; the model slot's region is 4-7 GiB
+    # (shared/spec.md) and the extra 256 MiB keep the firmware's own use of
+    # the top of memory out of it
+    MEM = "5376M"
 
     def __init__(self, name, tasks, disks=None, extra=()):
         super().__init__("m2-" + name, tasks)
@@ -154,7 +154,7 @@ class Machine(m1b.Machine):
         """The SHA-256 of the model weights in the model slot, read over QMP."""
         m = lock_models()[k]
         path = os.path.join(self.dir, f"model{k}.mem")
-        self.qmp.cmd("pmemsave", val=MODEL_BASE + MODEL_SCRATCH + S["MODEL_DISK_DATA"], size=int(m["size"]),
+        self.qmp.cmd("pmemsave", val=MODEL_BASE + S["MODEL_DISK_DATA"], size=int(m["size"]),
                      filename=path)
         with open(path, "rb") as f:
             h = hashlib.file_digest(f, "sha256").hexdigest()

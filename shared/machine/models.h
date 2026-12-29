@@ -3,9 +3,10 @@
    defines MACH_MODELS and these hooks:
 
      MACH_MODEL_JOB                    this kernel's struct model_job
-     mach_model_cpu_start(apic)        start the model CPU in the model region
-                                       (its handoff scratch is the region's
-                                       first MiB); CPUs started or < 0
+     mach_model_cpu_start(apic)        start the model CPU with the slot's
+                                       scratch (MODEL_SCRATCH_BASE, below
+                                       4 GiB) as its handoff partition; CPUs
+                                       started or < 0
      mach_model_cpu_stop(apic)         stop it with INIT
      mach_seal_table()                 seal the partition table after a change
 
@@ -25,7 +26,6 @@
 #include "review.h"
 #include "models-lock.h"
 
-#define MODEL_SCRATCH 0x100000ull /* the handoff's page tables, stacks and boot info */
 #define MODEL_MAX_CAND 5u
 #define MODEL_OUT 6144u
 
@@ -128,6 +128,16 @@ static void model_map(uint64_t base, uint64_t size, int on)
     }
 }
 
+/* The slot's memory in this kernel's page tables: the region (above 4 GiB:
+   weights, KV cache, compute buffers) and the handoff's scratch (below
+   4 GiB: the model CPU's first page tables, stack and boot info, which it
+   still uses when it switches to this kernel's page tables). */
+static void model_unmap(void)
+{
+    model_map(SO_MODEL_BASE, SO_MODEL_SIZE, 0);
+    model_map(SO_MODEL_SCRATCH_BASE, SO_MODEL_SCRATCH_SIZE, 0);
+}
+
 static void model_init(void)
 {
     const struct so_ptable *t = mach_ptable();
@@ -168,7 +178,7 @@ static void model_stop(const char *why)
 {
     if (!ms.cpu) return;
     mach_model_cpu_stop(ms.apic);
-    model_map(SO_MODEL_BASE, SO_MODEL_SIZE, 0);
+    model_unmap();
     ms.cpu = 0;
     ms.loaded = 0;
     MACH_MODEL_JOB->state = MODEL_IDLE;
@@ -213,21 +223,23 @@ static int model_follow(int want)
     int held = r && r->writer == MACH_SELF;
     if (ms.cpu && !held) { model_stop("the partition table took the slot away"); return 1; }
     if (!want || !held || ms.cpu) return 0;
-    mach_print("MODEL kernel=%s map region=%lx+%lx\n", mach_kname(MACH_SELF), (unsigned long)SO_MODEL_BASE,
-               (unsigned long)SO_MODEL_SIZE);
+    mach_print("MODEL kernel=%s map region=%lx+%lx scratch=%lx+%lx\n", mach_kname(MACH_SELF),
+               (unsigned long)SO_MODEL_BASE, (unsigned long)SO_MODEL_SIZE, (unsigned long)SO_MODEL_SCRATCH_BASE,
+               (unsigned long)SO_MODEL_SCRATCH_SIZE);
+    model_map(SO_MODEL_SCRATCH_BASE, SO_MODEL_SCRATCH_SIZE, 1);
     model_map(SO_MODEL_BASE, SO_MODEL_SIZE, 1);
     struct model_job *j = MACH_MODEL_JOB;
     mach_zero((void *)j, sizeof *j);
     j->kernel = MACH_SELF;
-    j->region_base = SO_MODEL_BASE + MODEL_SCRATCH;
-    j->region_size = SO_MODEL_SIZE - MODEL_SCRATCH;
+    j->region_base = SO_MODEL_BASE;
+    j->region_size = SO_MODEL_SIZE;
     j->disk_bdf = ms.bdf;
     j->disk_queue = (uint64_t)(uintptr_t)ms.queue;
     j->tsc_per_ms = model_tsc_per_ms();
     ms.apic = r->src;
     int32_t rc = mach_model_cpu_start(ms.apic);
     mach_print("MODEL kernel=%s start cpu=%u rc=%d\n", mach_kname(MACH_SELF), ms.apic, rc);
-    if (rc != 1) { model_map(SO_MODEL_BASE, SO_MODEL_SIZE, 0); ms.loaded = -1; return 1; }
+    if (rc != 1) { model_unmap(); ms.loaded = -1; return 1; }
     ms.cpu = 1;
     ms.loaded = 0;
     model_post(MODEL_OP_LOAD);

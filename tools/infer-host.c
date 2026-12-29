@@ -115,7 +115,9 @@ int main(int argc, char **argv)
     size_t msize, tsize;
     char *model = slurp(argv[1], &msize);
     if (!model) { say("cannot read %s\n", argv[1]); return 2; }
-    size_t work = 768ull << 20;
+    /* about what the model slot leaves after 1 GB of weights and ggml's heap
+       (shared/spec.md: 3 GiB), so a model that loads here loads in a kernel */
+    size_t work = 1920ull << 20;
     uint64_t t0 = infer_time_ns();
     int rc = infer_load(&M, model, msize, map(work), work, 2048);
     if (rc) { say("load failed %d\n", rc); return 1; }

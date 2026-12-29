@@ -424,8 +424,8 @@ static void model_request(uint32_t apic)
     model_req.reason = SO_BOOT_OWN_AP;
     model_req.flags = SO_HANDOFF_F_NO_COPY;
     model_req.entry = graph_host->entry;
-    model_req.part_base = SO_MODEL_BASE; /* the handoff's scratch is the region's first MiB */
-    model_req.part_size = SO_MODEL_SIZE;
+    model_req.part_base = SO_MODEL_SCRATCH_BASE; /* the handoff's scratch, below 4 GiB */
+    model_req.part_size = SO_MODEL_SCRATCH_SIZE;
     model_req.ncpus = 1;
     model_req.apic_ids[0] = apic;
 }

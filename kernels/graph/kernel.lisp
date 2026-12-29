@@ -125,8 +125,9 @@
              (flags (logior 1 (if w 2 0) (if (or (= type +region-lapic+) (= type +region-device+)) #x18 0)))
              (rb (%ld (+ r +so-region-base+)))
              (re (+ rb (%ld (+ r +so-region-size+)))))
-        ;; the own partition is already mapped with 2 MiB pages above
-        (when (and rd (not (and (>= rb base) (<= re end))))
+        ;; the own partition is already mapped with 2 MiB pages above; the
+        ;; model slot is mapped by its holder while it holds it
+        (when (and rd (/= type +region-model+) (not (and (>= rb base) (<= re end))))
           (while (< rb re)
             (%st (pte-4k rb) (logior rb flags))
             (setq rb (+ rb 4096))))))))

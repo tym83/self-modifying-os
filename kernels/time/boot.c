@@ -275,6 +275,7 @@ void time_cold_main(u32 magic, u64 mbi)
     const u8 *rsdp = 0;
     u64 mem_top = 0;
     int model_clash = 0;
+    u64 model_ram = SO_MODEL_BASE; /* the end of the RAM that covers the slot's region */
     for (u64 t = mbi + 8;;) {
         u32 type = *(u32 *)t, size = *(u32 *)(t + 4);
         if (type == 0)
@@ -295,10 +296,16 @@ void time_cold_main(u32 magic, u64 mbi)
                     kprintf("MEMORY reserved %lx-%lx type=%u\n", base, base + len, et);
                 if (et == 1 && base + len > mem_top && base < 0x100000000ull)
                     mem_top = base + len;
-                if (et != 1 && base < SO_MODEL_BASE + SO_MODEL_SIZE && base + len > SO_MODEL_BASE) {
+                if (et != 1 && ((base < SO_MODEL_BASE + SO_MODEL_SIZE && base + len > SO_MODEL_BASE) ||
+                                (base < SO_MODEL_SCRATCH_BASE + SO_MODEL_SCRATCH_SIZE &&
+                                 base + len > SO_MODEL_SCRATCH_BASE))) {
                     model_clash = 1;
                     kprintf("MEMORY reserved %lx-%lx type=%u inside the model slot\n", base, base + len, et);
                 }
+                /* the slot's region lies above 4 GiB: RAM must cover it
+                   without a gap (the map lists its ranges in order) */
+                if (et == 1 && base <= model_ram && base + len > model_ram)
+                    model_ram = base + len;
             }
         } else if (type == 14 || type == 15) {
             rsdp = (const u8 *)(t + 8);
@@ -523,7 +530,8 @@ void time_cold_main(u32 magic, u64 mbi)
             kprintf("USB uhci bdf=%x io=%lx owner=time\n", ubdf, ud->mmio);
             break;
         }
-        if (nmodel == 3 && napic > first_cpu + 6 && mem_top >= SO_MODEL_BASE + SO_MODEL_SIZE && !model_clash) {
+        if (nmodel == 3 && napic > first_cpu + 6 && model_ram >= SO_MODEL_BASE + SO_MODEL_SIZE &&
+            mem_top >= SO_MODEL_SCRATCH_BASE + SO_MODEL_SCRATCH_SIZE && !model_clash) {
             add_region(&pt, SO_REGION_MODEL, SO_KERNEL_NONE, 0, apics[first_cpu + 6], 0, SO_MODEL_BASE, SO_MODEL_SIZE);
             kprintf("MODEL slot memory=%lx-%lx cpu=%u free\n", SO_MODEL_BASE, SO_MODEL_BASE + SO_MODEL_SIZE,
                     apics[first_cpu + 6]);
@@ -632,8 +640,8 @@ static void model_req(struct so_handoff_req *q, u32 apic)
     fill_req(q, SO_KERNEL_TIME, TIME_GENERATION, SO_BOOT_OWN_AP);
     q->flags = SO_HANDOFF_F_NO_COPY;
     q->entry = (u64)_start;
-    q->part_base = SO_MODEL_BASE; /* the handoff's scratch is the region's first MiB */
-    q->part_size = SO_MODEL_SIZE;
+    q->part_base = SO_MODEL_SCRATCH_BASE; /* the handoff's scratch, below 4 GiB */
+    q->part_size = SO_MODEL_SCRATCH_SIZE;
     q->ncpus = 1;
     q->apic_ids[0] = apic;
 }
@@ -654,7 +662,7 @@ void model_cpu_stop(u32 apic)
 void time_entry(const struct so_bootinfo *bi, u64 slot, u64 apic)
 {
     ptable = (struct so_ptable *)bi->ptable;
-    if (bi->part_base == SO_MODEL_BASE) {
+    if (bi->part_base == SO_MODEL_SCRATCH_BASE) {
         /* the model CPU: own stack in the kernel image, time's page tables */
         arch_cpu_init();
         paging_load();

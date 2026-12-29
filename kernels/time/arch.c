@@ -153,7 +153,9 @@ void paging_build(const struct so_ptable *t, u8 self)
         int rd = w || (r->readers & (1u << self));
         if (r->type == SO_REGION_PTABLE)
             w = t->leader == self;
-        if (!rd)
+        /* the model slot is mapped by its holder while it holds it
+           (shared/machine/models.h), with 2 MiB pages */
+        if (!rd || r->type == SO_REGION_MODEL)
             continue;
         u64 flags = (w ? PTE_W : 0) | (r->type == SO_REGION_LAPIC || r->type == SO_REGION_DEVICE ? PTE_UC : 0);
         for (u64 a = r->base; a < r->base + r->size; a += 4096)

@@ -721,8 +721,9 @@ read and compares the hash with the pin compiled in from `tools/models.lock`,
 and loads nothing else.
 
 **The model slot.** With three model disks, a CPU beyond the kernels' six and
-memory up to `MODEL_BASE + MODEL_SIZE`, the cold-boot leader adds one
-`REGION_MODEL` region (`MODEL_BASE`, `MODEL_SIZE`) whose `src` byte names the
+RAM over all of `MODEL_BASE`..`MODEL_BASE + MODEL_SIZE` and
+`MODEL_SCRATCH_BASE`..`MODEL_SCRATCH_BASE + MODEL_SCRATCH_SIZE`, the cold-boot
+leader adds one `REGION_MODEL` region (`MODEL_BASE`, `MODEL_SIZE`) whose `src` byte names the
 slot's CPU (its APIC ID) and whose writer is `KERNEL_NONE`. The disk owner
 moves the slot as it appends a round's records: the round's author gets it
 with the `ROUND` record, the witness with the author's `BUILD` record, and it
@@ -731,11 +732,17 @@ kernel that is stopped or started loses it. To give the slot, the owner
 stops the CPU with INIT, takes its APIC ID out of the old holder's
 `apic_ids`, sets the region's writer and readers to the new holder, adds the
 APIC ID to the new holder's `apic_ids` and seals the table. The holder maps
-the region, starts the CPU through the handoff code (`START_PARTITION` with
-`F_NO_COPY`, `reason` `BOOT_OWN_AP`, `part_base = MODEL_BASE`; the first MiB of
-the region is the handoff's scratch) and gives it jobs; the CPU runs the
-model and nothing else, and calls nothing in the kernel. A holder that sees
-the table take the slot away stops the CPU and unmaps the region. The author
+the region and the slot's scratch, starts the CPU through the handoff code
+(`START_PARTITION` with `F_NO_COPY`, `reason` `BOOT_OWN_AP`,
+`part_base = MODEL_SCRATCH_BASE`, `part_size = MODEL_SCRATCH_SIZE`) and gives
+it jobs; the CPU runs the model and nothing else, and calls nothing in the
+kernel. The region lies above 4 GiB, because the weights, the KV cache and
+the compute buffers of a 1.7B model do not fit into the RAM a q35 machine
+has below its PCI hole; the scratch, where the handoff writes the CPU's
+first page tables, stack and boot info, lies below 4 GiB, because the
+handoff's trampoline loads that page table in 32-bit mode. The scratch
+belongs to the slot and moves with it. A holder that sees the table take the
+slot away stops the CPU and unmaps the region and the scratch. The author
 and the witness therefore never hold the model memory at the same time.
 
 **USB.** The cold-boot leader lists the first UHCI controller on bus 0
@@ -871,8 +878,10 @@ const BUILD_OP_CHECK = 2
 const BUILD_OP_FETCH = 3
 const BUILD_OP_SOURCE = 4
 const BUILD_OP_CANDIDATE = 5
-const MODEL_BASE = 0x60000000
-const MODEL_SIZE = 0x48000000
+const MODEL_BASE = 0x100000000
+const MODEL_SIZE = 0xC0000000
+const MODEL_SCRATCH_BASE = 0x60000000
+const MODEL_SCRATCH_SIZE = 0x200000
 const MODEL_DISK_MAGIC = 0x314C45444F4D4F53
 const MODEL_DISK_DATA = 4096
 const OBS_MAGIC = 0x3153424F

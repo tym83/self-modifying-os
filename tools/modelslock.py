@@ -13,8 +13,8 @@ Lines of the lock:
                                       set (seed, stand or measured)
 
 The seed set is the choice of docs/models.md for the first machine; the stand
-set holds the smallest models of the same three families, which the QEMU
-stand runs inside the kernels (docs/models.md, "Sizes on the stand").
+set holds smaller models of the same three families (1 to 1.7B), which the
+QEMU stand runs inside the kernels (docs/models.md, "Sizes on the stand").
 """
 import os
 import sys
