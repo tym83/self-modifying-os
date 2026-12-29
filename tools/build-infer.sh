@@ -46,6 +46,12 @@ graph) BASE="$BASE -mcmodel=large -ffixed-r14 -ffixed-r15" ;;
 host) ;;
 *) echo "build-infer: kernel is time, graph or host" >&2; exit 1 ;;
 esac
+# the musl and ggml objects below are kept between builds while their source
+# is older; a change of the flags (INFER_MARCH) must rebuild them all
+if [ "$(cat $OUT/flags 2>/dev/null)" != "$BASE" ]; then
+	rm -f $OUT/obj/*.o
+	printf '%s' "$BASE" > $OUT/flags
+fi
 # ggml is compiled in hosted mode: its small memcpy calls (half-precision
 # values) must become plain moves, and libstdc++'s containers are only
 # declared in hosted mode. No hosted library is linked all the same: the

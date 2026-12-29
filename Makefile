@@ -173,6 +173,7 @@ host-check: $(SPEC_H)
 	gcc -std=c11 -O1 -Wall -Wextra -Werror -o $(B)/host-check/review tests/amae-host/review-parse.c && $(B)/host-check/review
 	python3 tests/codemod_test.py
 	python3 tests/libsem_test.py
+	python3 tests/refusal_test.py
 
 # the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
 ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin
