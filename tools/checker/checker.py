@@ -29,7 +29,9 @@ Invariants as they apply to images and sources at milestone 1:
   9  the shell's interaction rules (6.16) do not exist yet at milestone 1.
 
 Besides the invariants, a changed function of a kernel's C library
-(libsem.py) must give the reference's results on its behaviour tests.
+(libsem.py), and a changed Lisp function of the graph kernel that the rounds'
+tasks rewrite (lispsem.py, compiled by tools/lispc and run on the host), must
+give the reference's results on their behaviour tests.
 """
 import argparse
 import json
@@ -44,6 +46,7 @@ sys.path.insert(0, HERE)
 import areas as areas_mod  # noqa: E402
 import inv2  # noqa: E402
 import libsem  # noqa: E402
+import lispsem  # noqa: E402
 
 
 def corpus_entries(dirs):
@@ -135,6 +138,10 @@ def check(args):
     kdirs = sorted({k for a in areas["roots"].values() for k in a} | set(libsem.LIBRARIES))
     lib_lines, why = libsem.check(changed, areas_mod.tree_units(args.candidate, kdirs)[0])
     lines += lib_lines
+    if why:
+        return reject(why)
+    lisp_lines, why = lispsem.check(changed, args.candidate)
+    lines += lisp_lines
     if why:
         return reject(why)
     lines.append("inv4 enforced by the lineage owner; inv6 inv7 inv9 n/a at milestone 1")
