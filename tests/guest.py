@@ -11,7 +11,7 @@ def run(name, checks):
     com = {n: m0.Serial(n) for n in (1, 2, 3)}
     qmp = m0.Qmp(os.path.join(m0.RUN, 'qmp.sock'))
     args = ['nice', 'qemu-system-x86_64', '-machine', 'pc', '-m', '2G', '-smp', '6',
-            '-accel', 'tcg', '-display', 'none', '-no-reboot', '-no-shutdown',
+            *m0.accel_args(), '-display', 'none', '-no-reboot', '-no-shutdown',
             '-cdrom', os.path.join(m0.BUILD, 'selfos.iso'),
             '-qmp', f'unix:{qmp.path},server=on,wait=off']
     for n in com:

@@ -19,6 +19,20 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
+# SELFOS_ACCEL=kvm runs the guests with hardware acceleration on a stand that
+# has /dev/kvm; the default is the emulator. Under KVM the guest CPU is the
+# host's without SVM and VMX: the machine must not offer virtualisation to
+# the kernels (design, roots of trust), as with VT-x disabled in the BIOS.
+ACCEL = os.environ.get("SELFOS_ACCEL", "tcg")
+
+
+def accel_args(cpu=None):
+    """QEMU arguments for the accelerator and the guest CPU."""
+    if ACCEL == "kvm":
+        return ["-accel", "kvm", "-cpu", "host,-svm,-vmx"]
+    if ACCEL != "tcg":
+        raise SystemExit(f"SELFOS_ACCEL={ACCEL}: use tcg or kvm")
+    return ["-accel", "tcg"] + (["-cpu", cpu] if cpu else [])
 RUN = os.path.join(BUILD, "m0-run")
 
 TIME_RANGE = (0x01000000, 0x10000000)
@@ -194,7 +208,7 @@ def main():
         os.unlink(os.path.join(RUN, f))
     com = {n: Serial(n) for n in (1, 2, 3)}
     qmp = Qmp(os.path.join(RUN, "qmp.sock"))
-    args = ["nice", "qemu-system-x86_64", "-machine", "pc", "-m", "2G", "-smp", "6", "-accel", "tcg",
+    args = ["nice", "qemu-system-x86_64", "-machine", "pc", "-m", "2G", "-smp", "6", *accel_args(),
             "-display", "none", "-no-reboot", "-no-shutdown", "-cdrom", os.path.join(BUILD, "selfos.iso"),
             "-qmp", f"unix:{qmp.path},server=on,wait=off"]
     for n in (1, 2, 3):

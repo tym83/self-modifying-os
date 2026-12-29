@@ -170,7 +170,7 @@ class Machine:
         self.com = {n: Log(os.path.join(self.dir, f"com{n}-{b}.log")) for n in (1, 2, 3)}
         args = ["nice", "qemu-system-x86_64", "-machine", "q35,memory-backend=ram", "-object",
                 f"memory-backend-file,id=ram,size=2G,mem-path={self.ram},share=on", "-m", "2G", "-smp", "7",
-                "-accel", "tcg", "-display", "none", "-no-shutdown",
+                *m0.accel_args(), "-display", "none", "-no-shutdown",
                 "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF_CODE}",
                 "-drive", f"if=pflash,format=raw,unit=1,file={os.path.join(self.dir, 'vars.fd')}",
                 "-fw_cfg", "name=opt/ovmf/X-PciMmio64Mb,string=0",
