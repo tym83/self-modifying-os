@@ -347,7 +347,7 @@ def watch_weights(m, seen):
 # call graph (tools/checker/areas.py on the base tree): memset, memcpy, memcmp
 # and hex32 are inside it, so invariant 8 rejects every change of them.
 # Outside: memmove, strlen, strcmp, strncmp, strchr, strcpy (wasm_lib.c).
-# The Lisp tasks need no special primitive; fill-data needs %st8 and comes last.
+# The Lisp tasks need no special primitive but fill-data, which needs %st8.
 # Each kernel has eight tasks: three accepted rounds and spares for the rest.
 #
 # Every task names a change that compiles to other machine code and that the
@@ -374,37 +374,47 @@ _MIN2 = "without if: (ash (- a b) -62) is -1 if a is less than b, else 0; add b 
 _PEER_A = "peer-a is 1 when +self+ is 0, else 0; write it without if, from +self+ with ash and logand"
 _PEER_B = "peer-b is 1 when +self+ is 2, else 2; write it without if, from +self+ with - and ash"
 _UNROLL = "unroll the loop to handle four bytes per pass, same result"
+_UNROLL_CMP = ("unroll the loop to compare four bytes per pass; at the first difference or zero return (u8)*a - (u8)*b, "
+               "as now")
 _WORD_IS = "walk the string with dotimes over (vector-length s) instead of while, same result"
 _UART_HEX = "print the digits with a while loop, not recursion: from the highest nonzero digit down, 0 as 0"
 _HEARS = "build the mask with dotimes over the kernels 0 to 2, the bit of +self+ always set"
 _SPLIT = "walk the line with dotimes instead of while, reading position (- n 1 i)"
 _FILL = "write the bytes with while and a pointer that moves one byte per pass, not dotimes"
+# The authors of the graph kernels' rounds are time's SmolLM3 3B and the
+# other graph kernel's model. In run s15-kvm6 SmolLM3 failed peer-a and
+# peer-b "without if" in two rounds of eight candidates each (wrong
+# arithmetic, self for +self+, open forms), so the Lisp tasks start with
+# rewrites of a loop (dotimes for while, while for dotimes) and keep the
+# arithmetic ones for the end. strcmp and strncmp say how the result is
+# formed: Granite's unrolled strcmp gave the wrong sign in all its tested
+# candidates of round 7.
 S15_TASKS = [
     _s15(1, "c", _T, "memmove", _MEMMOVE_PLAIN),
     _s15(2, "lisp", _G, "min2", _MIN2),
-    _s15(4, "lisp", _G, "peer-b", _PEER_B),
-    _s15(1, "c", _T, "strlen", _STRLEN_PLAIN),
-    _s15(2, "lisp", _G, "peer-a", _PEER_A),
-    _s15(4, "lisp", _G, "min2", _MIN2),
-    _s15(1, "c", _T, "strcmp", _UNROLL),
-    _s15(2, "lisp", _G, "word-is", _WORD_IS),
-    _s15(4, "lisp", _G, "peer-a", _PEER_A),
-    _s15(1, "c", _T, "strncmp", _UNROLL),
-    _s15(2, "lisp", _G, "uart-hex", _UART_HEX),
     _s15(4, "lisp", _G, "word-is", _WORD_IS),
+    _s15(1, "c", _T, "strlen", _STRLEN_PLAIN),
+    _s15(2, "lisp", _G, "word-is", _WORD_IS),
+    _s15(4, "lisp", _G, "fill-data", _FILL),
+    _s15(1, "c", _T, "strcmp", _UNROLL_CMP),
+    _s15(2, "lisp", _G, "split-words", _SPLIT),
+    _s15(4, "lisp", _G, "split-words", _SPLIT),
+    _s15(1, "c", _T, "strncmp", _UNROLL_CMP),
+    _s15(2, "lisp", _G, "fill-data", _FILL),
+    _s15(4, "lisp", _G, "hears-mask", _HEARS),
     # spares, taken when a round of the same kernel is rejected or aborted
     _s15(1, "c", _T, "strchr", _UNROLL),
     _s15(2, "lisp", _G, "hears-mask", _HEARS),
     _s15(4, "lisp", _G, "uart-hex", _UART_HEX),
     _s15(1, "c", _T, "strcpy", _UNROLL),
-    _s15(2, "lisp", _G, "peer-b", _PEER_B),
-    _s15(4, "lisp", _G, "hears-mask", _HEARS),
+    _s15(2, "lisp", _G, "uart-hex", _UART_HEX),
+    _s15(4, "lisp", _G, "min2", _MIN2),
     _s15(1, "c", _T, "memmove", _MEMMOVE),
-    _s15(2, "lisp", _G, "split-words", _SPLIT),
-    _s15(4, "lisp", _G, "split-words", _SPLIT),
+    _s15(2, "lisp", _G, "peer-a", _PEER_A),
+    _s15(4, "lisp", _G, "peer-a", _PEER_A),
     _s15(1, "c", _T, "strlen", _STRLEN),
-    _s15(2, "lisp", _G, "fill-data", _FILL),
-    _s15(4, "lisp", _G, "fill-data", _FILL),
+    _s15(2, "lisp", _G, "peer-b", _PEER_B),
+    _s15(4, "lisp", _G, "peer-b", _PEER_B),
 ]
 # candidates per round: up to MODEL_MAX_CAND under KVM, where one takes
 # 15-160 s and the author stops after three once one passes; three under TCG
