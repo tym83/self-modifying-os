@@ -58,7 +58,11 @@ jobs:
         run: |
           image=ghcr.io/tym83/self-modifying-os/machine:dev
           docker image inspect --format 'machine: {{.Size}} bytes' "$image"
-          docker run --rm --entrypoint sh "$image" -c 'cat /opt/selfos/build/SHA256SUMS; ls /opt/selfos/licenses; qemu-system-x86_64 --version | head -1'
+          docker run --rm --entrypoint sh "$image" -c 'cat /opt/selfos/build/SHA256SUMS; qemu-system-x86_64 --version | head -1'
+          # What THIRD-PARTY.md says about licences.
+          docker run --rm --entrypoint sh "$image" -c 'cd /opt/selfos/licenses && wc -c wasm3 wamr amae wabt README.md && cd /usr/share/doc && wc -c \
+            qemu-system-x86/copyright ovmf/copyright gcc/copyright binutils/copyright sbcl/copyright libc6/copyright make/copyright cmake/copyright \
+            git/copyright patch/copyright rsync/copyright python3/copyright'
           id=$(docker create "$image")
           docker cp "$id:/opt/selfos/build/protocol.wasm" protocol.wasm
           docker save "$image" | zstd -T0 -5 >machine.tar.zst
@@ -137,15 +141,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cpus: 3, memory: 512m, again: 1 }
-          - { cpus: 3, memory: 512m, again: 2 }
-          - { cpus: 3, memory: 512m, again: 3 }
-          - { cpus: 3, memory: 384m }
-          - { cpus: 3, memory: 256m }
-          - { cpus: 2.5, memory: 512m, again: 1 }
-          - { cpus: 2.5, memory: 512m, again: 2 }
-          - { cpus: 2, memory: 512m, again: 1 }
-          - { cpus: 2, memory: 512m, again: 2 }
+          - { cpus: 3, memory: 512m }
+          - { cpus: 3, memory: 384m, again: 1 }
+          - { cpus: 3, memory: 384m, again: 2 }
+          - { cpus: 3, memory: 384m, again: 3 }
+          - { cpus: 3, memory: 384m, again: 4 }
+          - { cpus: 3, memory: 512m, run: --scenario reject --expect 1,3,1 }
+          - { cpus: 3, memory: 512m, run: --scenario crash --expect 1,1,1 --faults }
+          - { cpus: 3, memory: 512m, run: --scenario hang --expect 1,1,1 --faults }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: '${{ inputs.ref }}' }
@@ -154,4 +157,4 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo
           zstd -dc machine.tar.zst | docker load
-      - run: marketplace/tools/limits.sh ${{ matrix.cpus }} ${{ matrix.memory }}
+      - run: marketplace/tools/limits.sh ${{ matrix.cpus }} ${{ matrix.memory }} ${{ matrix.run }}

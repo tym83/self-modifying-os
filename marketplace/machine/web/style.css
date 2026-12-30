@@ -22,6 +22,7 @@ main, footer { padding: 0 1.5rem; max-width: 110rem; }
 footer { padding-block: 1.5rem; color: var(--quiet); font-size: .9rem; }
 a { color: var(--accent); }
 form, .row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; max-width: none; }
+form { min-width: 0; max-width: 100%; }
 button, select, input[type="text"] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--quiet); border-radius: 4px; padding: .25rem .7rem; min-height: 2rem; }
 select { max-width: 100%; }
 button { cursor: pointer; }
