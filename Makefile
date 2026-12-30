@@ -175,6 +175,7 @@ host-check: $(SPEC_H)
 	python3 tests/libsem_test.py
 	python3 tests/lispsem_test.py
 	python3 tests/refusal_test.py
+	python3 tests/s15_tasks_test.py
 
 # the round fixtures of tests/rounds/ (test-only WebAssembly modules, MVP)
 ROUNDS := accept reject rollback reset lead rules substitute powercut idle maskspin

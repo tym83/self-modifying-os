@@ -69,6 +69,9 @@ def model_disks():
 def model_task(mask, kind, file, fn, text, n=3, probation=20, limit=14400):
     """A task the author's model carries out: change FN in FILE as TEXT says."""
     patch = f"model kind={kind} file={file} fn={fn} n={n} text={text}"
+    # the patch travels as the BUILD record's reason (255 bytes) and the
+    # author's prompt takes 200 bytes of the text
+    assert len(patch) < 255 and len(text) <= 200, f"task too long for a BUILD reason: {patch}"
     return m1b.task(mask, patch, probation=probation, limit=limit)
 
 
@@ -341,44 +344,71 @@ def watch_weights(m, seen):
 # Outside: memmove, strlen, strcmp, strncmp, strchr, strcpy (wasm_lib.c).
 # The Lisp tasks need no special primitive; fill-data needs %st8 and comes last.
 # Each kernel has eight tasks: three accepted rounds and spares for the rest.
+#
+# Every task names a change that compiles to other machine code and that the
+# checker's behaviour tests can tell from a wrong one (libsem for the C
+# library, lispsem for the graph kernel's functions). "Write it another way"
+# and "without if" alone got the same algorithm in other words from the
+# 1-1.7B stand models (runs s15-kvm2 and s15-kvm3: half of the refusals were
+# "the same image as its base"), so each text says which technique to use.
 def _s15(mask, kind, file, fn, text):
     return (mask, kind, file, fn, text)
 
 
 _T = "kernels/time/wasm_lib.c"
 _G = "kernels/graph/kernel.lisp"
-_ANOTHER = "write it another way"
-# min2, peer-a and peer-b are one if each: "another way" got the same if in
-# other words from the 1-1.7B models, which compiles to the same machine
-# code, so these tasks name what to do without it
-_NO_IF = "write it without if, with arithmetic or logic operations"
+_MEMMOVE = ("memmove copies one byte at a time; copy 8 bytes at a time through u64 pointers while 8 or more "
+            "remain, then the rest by bytes, forwards if dst < src, else backwards")
+_STRLEN = ("strlen counts one byte at a time; count bytes up to an 8-byte boundary, then test a u64 word at a "
+           "time for a zero byte, then find that byte")
+_MIN2 = ("min2 returns the smaller of a and b; write it without if: (ash (- a b) -62) is -1 when a < b, "
+         "else 0, and logand with it keeps or clears (- a b)")
+_PEER_A = ("peer-a is 1 when +self+ is 0, else 0; write it without if, from +self+ with ash and logand")
+_PEER_B = ("peer-b is 1 when +self+ is 2, else 2; write it without if, from +self+ with - and ash")
 S15_TASKS = [
-    _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _NO_IF),
-    _s15(4, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _NO_IF),
-    _s15(1, "c", _T, "strlen", "strlen counts one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _NO_IF),
-    _s15(4, "lisp", _G, "min2", "min2 returns the smaller of two numbers; " + _NO_IF),
-    _s15(1, "c", _T, "strcmp", "strcmp compares one byte at a time; " + _ANOTHER),
-    _s15(2, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
-    _s15(4, "lisp", _G, "peer-a", "peer-a returns the number of one neighbour kernel; " + _NO_IF),
-    _s15(1, "c", _T, "strncmp", "strncmp compares at most n bytes; " + _ANOTHER),
-    _s15(2, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
-    _s15(4, "lisp", _G, "word-is", "word-is compares a word with a string; " + _ANOTHER),
+    _s15(1, "c", _T, "memmove", _MEMMOVE),
+    _s15(2, "lisp", _G, "min2", _MIN2),
+    _s15(4, "lisp", _G, "peer-b", _PEER_B),
+    _s15(1, "c", _T, "strlen", _STRLEN),
+    _s15(2, "lisp", _G, "peer-a", _PEER_A),
+    _s15(4, "lisp", _G, "min2", _MIN2),
+    _s15(1, "c", _T, "strcmp", "strcmp compares one byte per pass of its loop; unroll the loop to compare "
+                                "four bytes per pass, same result"),
+    _s15(2, "lisp", _G, "word-is", "word-is walks the string with while and a counter; walk it with dotimes "
+                                   "over (vector-length s) instead, same result"),
+    _s15(4, "lisp", _G, "peer-a", _PEER_A),
+    _s15(1, "c", _T, "strncmp", "strncmp compares one byte per pass of its loop; unroll the loop to compare "
+                                 "four bytes per pass, same result"),
+    _s15(2, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits with a while loop "
+                                    "instead, from the highest nonzero digit down, and 0 as one digit"),
+    _s15(4, "lisp", _G, "word-is", "word-is walks the string with while and a counter; walk it with dotimes "
+                                   "over (vector-length s) instead, same result"),
     # spares, taken when a round of the same kernel is rejected or aborted
-    _s15(1, "c", _T, "strchr", "strchr scans for a byte; " + _ANOTHER),
-    _s15(2, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
-    _s15(4, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits another way"),
-    _s15(1, "c", _T, "strcpy", "strcpy copies one byte at a time; " + _ANOTHER),
-    _s15(2, "lisp", _G, "peer-b", "peer-b returns the number of the other neighbour kernel; " + _NO_IF),
-    _s15(4, "lisp", _G, "hears-mask", "hears-mask builds a bit mask of the kernels this one hears; " + _ANOTHER),
-    _s15(1, "c", _T, "memmove", "memmove copies one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "split-words", "split-words splits a line into words; " + _ANOTHER),
-    _s15(4, "lisp", _G, "split-words", "split-words splits a line into words; " + _ANOTHER),
-    _s15(1, "c", _T, "strlen", "strlen counts one byte at a time; make it faster, same result"),
-    _s15(2, "lisp", _G, "fill-data", "fill-data writes the test bytes of a letter; " + _ANOTHER),
-    _s15(4, "lisp", _G, "fill-data", "fill-data writes the test bytes of a letter; " + _ANOTHER),
+    _s15(1, "c", _T, "strchr", "strchr tests one byte per pass of its loop; unroll the loop to test four "
+                                "bytes per pass, same result"),
+    _s15(2, "lisp", _G, "hears-mask", "hears-mask adds three terms; build the mask with dotimes over the "
+                                      "kernels 0 to 2 instead, the bit of +self+ always set"),
+    _s15(4, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits with a while loop "
+                                    "instead, from the highest nonzero digit down, and 0 as one digit"),
+    _s15(1, "c", _T, "strcpy", "strcpy copies one byte per pass of its loop; unroll the loop to copy four "
+                                "bytes per pass, stopping after the zero byte"),
+    _s15(2, "lisp", _G, "peer-b", _PEER_B),
+    _s15(4, "lisp", _G, "hears-mask", "hears-mask adds three terms; build the mask with dotimes over the "
+                                      "kernels 0 to 2 instead, the bit of +self+ always set"),
+    _s15(1, "c", _T, "memmove", _MEMMOVE),
+    _s15(2, "lisp", _G, "split-words", "split-words walks the line backwards with while; walk it with "
+                                       "dotimes instead, reading position (- n 1 i)"),
+    _s15(4, "lisp", _G, "split-words", "split-words walks the line backwards with while; walk it with "
+                                       "dotimes instead, reading position (- n 1 i)"),
+    _s15(1, "c", _T, "strlen", _STRLEN),
+    _s15(2, "lisp", _G, "fill-data", "fill-data writes the bytes with dotimes; write them with while and a "
+                                     "pointer that moves one byte forward per pass"),
+    _s15(4, "lisp", _G, "fill-data", "fill-data writes the bytes with dotimes; write them with while and a "
+                                     "pointer that moves one byte forward per pass"),
 ]
+# candidates per round: up to MODEL_MAX_CAND under KVM, where one takes
+# 15-160 s and the author stops after three once one passes; three under TCG
+S15_CANDIDATES = 8 if m0.ACCEL == "kvm" else 3
 S15_MIN_ACCEPTED = 3   # per kernel
 S15_MAX_DECIDED = 36   # hard cap of decided rounds (accepted, rejected or aborted)
 
@@ -387,7 +417,7 @@ def scenario_15():
     """Three cycles: every kernel rebuilt three times from candidates its
     neighbours' models wrote; the stand rebuilds every generation from the
     lineage, checks it with QMP and computes the distance from Unix."""
-    tasks = [model_task(*t) for t in S15_TASKS]
+    tasks = [model_task(*t, n=S15_CANDIDATES) for t in S15_TASKS]
     m = Machine("s15", tasks).start()
     seen = {}
     try:
