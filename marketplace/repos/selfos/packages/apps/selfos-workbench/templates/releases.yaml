@@ -1,0 +1,39 @@
+{{- if gt (len .Release.Name) 44 }}
+{{- fail "the name of the release is too long: its parts add up to nine characters, and Helm allows 53" }}
+{{- end }}
+{{- $parts := dict "machine" (dict "component" "selfos" "values" (dict "scenario" .Values.scenario "host" .Values.hosts.machine)) }}
+{{- if .Values.handbook }}
+{{- $_ := set $parts "handbook" (dict "component" "selfos-handbook" "values" (dict "host" .Values.hosts.handbook)) }}
+{{- end }}
+{{- if .Values.lab }}
+{{- $_ := set $parts "lab" (dict "component" "selfos-lab" "values" (dict "host" .Values.hosts.lab)) }}
+{{- end }}
+{{- range $part, $p := $parts }}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: {{ $.Release.Name }}-{{ $part }}
+  labels:
+    app.kubernetes.io/name: selfos-workbench
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: self-modifying-os
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    # Cozystack hands releases with this key out to the controllers that serve
+    # tenants.
+    sharding.fluxcd.io/key: tenants
+spec:
+  # The names of a part's objects start with the name of the part.
+  releaseName: {{ $.Release.Name }}-{{ $part }}
+  chartRef:
+    kind: ExternalArtifact
+    name: selfos-apps-default-{{ $p.component }}
+    namespace: cozy-system
+  interval: 5m
+  timeout: 10m
+  # The ingress class and the certificate issuer of the tenant, as the
+  # platform gives them to every application.
+  valuesFrom:
+    - {kind: Secret, name: cozystack-values}
+  values: {{- toYaml $p.values | nindent 4 }}
+{{- end }}

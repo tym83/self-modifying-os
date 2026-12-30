@@ -1,0 +1,6 @@
+apiVersion: v2
+name: selfos-workbench
+description: "The self-modifying OS with its handbook and its exercises, ordered as one application"
+type: application
+version: 0.1.0
+icon: /logos/selfos-workbench.svg

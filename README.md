@@ -23,6 +23,10 @@ while time records snapshot inputs and replays module state from its journal.
 
 The kernels share almost no code. The exception is the handoff code in `shared/handoff/`: it is the only code allowed to start and stop CPUs, and a separate script checks that. The contracts between the kernels (partition table, letter rings, heartbeat, handoff calls) are described in [shared/spec.md](shared/spec.md).
 
+## See it run
+
+[INSTALL.md](INSTALL.md) starts the research build of milestones 0 to 1B in a pod: from the catalog of Cozystack, with Helm in any Kubernetes, or on your own computer. A page in the browser shows the consoles of the kernels and every round of rebuilding. It needs no hardware virtualization.
+
 ## Building and testing
 
 Builds and QEMU runs happen on a Linux stand, not on a workstation. The stand needs gcc and binutils from Ubuntu 24.04, SBCL 2:2.2.9-1ubuntu2, QEMU 8.2.2, xorriso, and the Limine 11.4.1 binary release in `~/tools/limine-11.4.1`.

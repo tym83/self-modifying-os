@@ -1,0 +1,38 @@
+# The catalog of the self-modifying OS: the machine, the handbook, the lab, and
+# a workbench that orders the three at once. One OCI artifact with one tag,
+# because the parts are built and tested together.
+#
+# There is one variant. An artifact is named <source>-<variant>-<component>,
+# and the ApplicationDefinitions refer to these names.
+apiVersion: cozystack.io/v1alpha1
+kind: PackageSource
+metadata:
+  name: selfos.apps
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: selfos-apps
+    namespace: cozy-system
+    path: /
+  variants:
+    - name: default
+      dependsOn:
+        # Brings the ApplicationDefinition CRD that selfos-rd fills.
+        - cozystack.cozystack-engine
+      components:
+        # Without an install block a component is published as an artifact and
+        # not installed: tenants order the applications from the catalog.
+        - name: selfos
+          path: apps/selfos
+        - name: selfos-handbook
+          path: apps/selfos-handbook
+        - name: selfos-lab
+          path: apps/selfos-lab
+        - name: selfos-workbench
+          path: apps/selfos-workbench
+        # The catalog entries are installed once, for the whole platform.
+        - name: selfos-rd
+          path: system/selfos-rd
+          install:
+            namespace: cozy-system
+            releaseName: selfos-rd

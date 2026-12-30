@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-modifying OS</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <img src="/logo.svg" alt="" width="40" height="40">
+  <div>
+    <h1>Self-modifying OS</h1>
+    <p id="status" role="status">Connecting</p>
+  </div>
+  <form id="start">
+    <label for="scenario">Run</label>
+    <select id="scenario"></select>
+    <button type="submit">Start</button>
+    <button type="button" id="off">Power off</button>
+  </form>
+</header>
+<main>
+  <section aria-labelledby="rounds-title">
+    <h2 id="rounds-title">Rounds of rebuilding</h2>
+    <p>In a round one kernel is the target. A second kernel, the author, has the change built; the third, the witness, has it built again, compares, and checks it. The target is replaced only when both agree, and then has to pass a probation.</p>
+    <ol id="rounds"></ol>
+  </section>
+  <section aria-labelledby="kernels-title">
+    <h2 id="kernels-title">The kernels and their consoles</h2>
+    <p class="row"><label><input type="checkbox" id="beats"> Show the heartbeats and counters that repeat every second</label>
+    <a href="/api/log" download>Download everything printed in this run</a></p>
+    <div id="consoles"></div>
+  </section>
+  <section aria-labelledby="builder-title">
+    <h2 id="builder-title">Build service</h2>
+    <p>The kernels cannot compile yet. They ask this program, which runs beside the machine, and it answers through the machine's memory. Each kernel has its own copy of the compilers.</p>
+    <pre id="builder" class="log" tabindex="0" aria-label="Log of the build service"></pre>
+  </section>
+  <section aria-labelledby="lineage-title">
+    <h2 id="lineage-title">Lineage</h2>
+    <p>The history the kernels keep on their disk. Every record carries the hash of the one before it. This page reads the disk from outside and checks the chain. <span id="chain"></span></p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Lineage records"><table>
+      <thead><tr><th>#</th><th>Time</th><th>Record</th><th>Round</th><th>Kernel</th><th>Generation</th><th>Written by</th><th>Image</th><th>What it says</th></tr></thead>
+      <tbody id="lineage"></tbody>
+    </table></div>
+  </section>
+</main>
+<footer>
+  <p>A research build of milestones 0 to 1B. The machine runs in QEMU, which emulates its processors; times count from power-on and say when a line arrived. The third kernel, graph-b, is a second copy of graph, until a kernel of its own is written. <a href="https://github.com/tym83/self-modifying-os">Sources</a></p>
+</footer>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

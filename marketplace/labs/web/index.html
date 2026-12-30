@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-modifying OS: exercises</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Self-modifying OS: exercises</h1>
+  <p>Three kernels rebuild each other, and a protocol written in the Amae language decides every round. Here you run that protocol, the same WebAssembly module that the kernels run, in three copies. The clock, the compilers and the checker around it are simulated by the project's own test program, so a round takes a moment and not minutes. For real kernels, order the application Self-modifying OS. <a href="../handbook/">Handbook</a></p>
+  <nav aria-label="Exercises"><ol id="exercises"></ol></nav>
+</header>
+<main>
+  <h2 id="title"></h2>
+  <p id="goal"></p>
+  <section aria-labelledby="tasks-title">
+    <h3 id="tasks-title">Changes you ask for</h3>
+    <p>They are written to the disk before the machine starts, and are worked off in the order the protocol chooses.</p>
+    <ol id="tasks"></ol>
+    <p class="row"><button type="button" id="add">Add a change</button> <button type="button" id="start">Start the machine</button> <button type="button" id="again">Start over</button></p>
+  </section>
+  <section aria-labelledby="run-title">
+    <h3 id="run-title">The machine</h3>
+    <p class="row"><button type="button" id="next" disabled>To the next record</button> <button type="button" id="ten" disabled>10 seconds on</button> <button type="button" id="minute" disabled>1 minute on</button> <span id="clock"></span></p>
+    <div id="kernels"></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Lineage records"><table>
+      <caption>Lineage</caption>
+      <thead><tr><th>#</th><th>Record</th><th>Round</th><th>Kernel</th><th>Generation</th><th>Written by</th><th>What it says</th></tr></thead>
+      <tbody id="lineage"></tbody>
+    </table></div>
+    <h3>What the kernels say</h3>
+    <pre id="log" class="log" tabindex="0" aria-label="What the kernels say"></pre>
+  </section>
+  <p class="row"><button type="button" id="check" disabled>Check</button> <output id="verdict" aria-live="polite"></output></p>
+</main>
+<script src="lab.js" type="module"></script>
+</body>
+</html>

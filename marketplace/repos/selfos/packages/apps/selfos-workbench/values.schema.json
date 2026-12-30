@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "selfos-workbench",
+  "type": "object",
+  "$comment": "The root is open on purpose: Cozystack adds its own keys, _cluster and _namespace, to the values of every application.",
+  "properties": {
+    "scenario": {
+      "type": "string",
+      "description": "What the kernels do after a start. Another run can be started on the page. cycle rebuilds all three kernels; reject refuses a change that breaks a rule, then accepts two others; crash takes back a kernel that crashes after 30 seconds; hang takes back a kernel that beats but no longer answers.",
+      "default": "cycle",
+      "enum": [
+        "cycle",
+        "reject",
+        "crash",
+        "hang"
+      ]
+    },
+    "handbook": {
+      "type": "boolean",
+      "default": true,
+      "description": "Install the handbook."
+    },
+    "lab": {
+      "type": "boolean",
+      "default": true,
+      "description": "Install the exercises."
+    },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "description": "Host names. A part without one has only a Service.",
+      "properties": {
+        "machine": {
+          "type": "string",
+          "description": "Host name of the machine's page.",
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$"
+        },
+        "handbook": {
+          "type": "string",
+          "description": "Host name of the handbook.",
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$"
+        },
+        "lab": {
+          "type": "string",
+          "description": "Host name of the exercises.",
+          "default": "",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$"
+        }
+      }
+    }
+  }
+}

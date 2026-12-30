@@ -1,0 +1,147 @@
+name: publish
+
+# Publishes everything INSTALL.md needs, signed: the image of the machine, the
+# image with the handbook and the lab, the Cozystack catalog as an OCI artifact,
+# and the charts that install without Cozystack.
+#
+#   git tag catalog-v0.1.0 && git push origin catalog-v0.1.0
+#   gh workflow run publish.yml --ref master -f version=v0.1.0
+#
+# It is started from master and takes the tree from the tag. A keyless signature
+# names the workflow and the ref it ran from; started from tags, every version
+# would have another identity, and the index entry can name only one.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the catalog (vX.Y.Z); the tag catalog-vX.Y.Z must exist
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+env:
+  IMAGES: ghcr.io/tym83/self-modifying-os
+  IDENTITY: https://github.com/tym83/self-modifying-os/.github/workflows/publish.yml@refs/heads/master
+  ISSUER: https://token.actions.githubusercontent.com
+  VERSION: ${{ inputs.version }}
+
+# Actions are pinned by commit; the comment names the release.
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 'refs/tags/catalog-${{ inputs.version }}' }
+      - name: The version is the one in the index entry
+        run: |
+          grep -qx "version: ${VERSION}" marketplace/index/self-modifying-os.yaml
+
+  # Builds from the sources and runs it all in a cluster. What follows publishes
+  # these files.
+  tested:
+    needs: plan
+    uses: ./.github/workflows/catalog.yml
+    with:
+      ref: refs/tags/catalog-${{ inputs.version }}
+
+  publish:
+    needs: tested
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 'refs/tags/catalog-${{ inputs.version }}' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: machine }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: pages, path: pages }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # arm64 is only copied and compressed, so emulation is quick enough.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: fluxcd/flux2/action@efb8df68d7ecc2ad693d86f8472d27f6b65236ac # v2.10.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # cosign 2 can't find a signature that cosign 3 makes; both read this one.
+          cosign-release: v2.6.1
+      - name: The machine that was tested
+        run: |
+          zstd -dc machine.tar.zst | docker load
+          docker tag "${IMAGES}/machine:dev" "${IMAGES}/machine:${VERSION}"
+          docker push "${IMAGES}/machine:${VERSION}"
+          digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGES}/machine:${VERSION}" | sed -n "s#^${IMAGES}/machine@##p")
+          echo "machine ${digest}" >>"${RUNNER_TEMP}/digests"
+      - id: site
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: pages
+          file: marketplace/images/site.Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGES }}/site:${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/tym83/self-modifying-os
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Both architectures of the site hold the pages and the licences
+        env:
+          SITE: ${{ steps.site.outputs.digest }}
+        run: |
+          echo "site ${SITE}" >>"${RUNNER_TEMP}/digests"
+          for arch in amd64 arm64; do
+            id=$(docker create --platform "linux/${arch}" "${IMAGES}/site@${SITE}")
+            [ "$(docker image inspect --format '{{.Architecture}}' "$(docker inspect --format '{{.Image}}' "${id}")")" = "${arch}" ]
+            docker export "${id}" | tar -t >files.txt
+            for f in handbook/index.html lab/index.html lab/licenses/pyodide.txt; do grep -qx "usr/share/nginx/html/${f}" files.txt; done
+            docker rm "${id}"
+            # Under one digest Docker would create the next container from this one.
+            docker image rm -f "${IMAGES}/site@${SITE}"
+          done
+      - name: The catalog and the charts, with the images pinned by their digests
+        run: |
+          marketplace/tools/stage.sh "${RUNNER_TEMP}/catalog" "${VERSION}" "${RUNNER_TEMP}/digests"
+          marketplace/tools/cozypkg.sh "${RUNNER_TEMP}/bin"
+          "${RUNNER_TEMP}/bin/cozypkg" validate "${RUNNER_TEMP}/catalog/selfos"
+          "${RUNNER_TEMP}/bin/cozypkg" push "oci://${IMAGES}/catalog:${VERSION}" --path "${RUNNER_TEMP}/catalog/selfos" \
+            --source https://github.com/tym83/self-modifying-os --revision "catalog-${VERSION}@sha1:$(git rev-parse HEAD)"
+          awk -v i="${IMAGES}" '{print i "/" $1 "@" $2}' "${RUNNER_TEMP}/digests" >published.txt
+          echo "${IMAGES}/catalog:${VERSION}" >>published.txt
+          # helm reads the login that docker/login-action left.
+          marketplace/tools/push-charts.sh "${RUNNER_TEMP}/catalog/selfos" "${VERSION}" "oci://${IMAGES}/charts" >>published.txt
+      - name: Sign
+        run: |
+          while read -r image; do
+            cosign sign --yes "${image}" </dev/null
+            cosign verify --certificate-identity "${IDENTITY}" --certificate-oidc-issuer "${ISSUER}" "${image}" </dev/null >/dev/null
+            printf -- '- %s\n' "${image}" >>"$GITHUB_STEP_SUMMARY"
+          done <published.txt
+
+  # New packages are private until somebody makes them public: run this job
+  # again after that.
+  anonymous:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: 'refs/tags/catalog-${{ inputs.version }}' }
+      - name: Everything can be pulled without an account
+        run: |
+          name=tym83/self-modifying-os
+          marketplace/tools/anonymous.sh "$name/machine:$VERSION" "$name/site:$VERSION" "$name/catalog:$VERSION" \
+            "$name/charts/selfos:${VERSION#v}" "$name/charts/selfos-handbook:${VERSION#v}" "$name/charts/selfos-lab:${VERSION#v}"

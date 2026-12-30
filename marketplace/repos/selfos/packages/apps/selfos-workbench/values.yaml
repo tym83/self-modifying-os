@@ -1,0 +1,35 @@
+##
+## @section Machine
+##
+
+## @enum {string} Scenario - What the kernels are asked to do.
+## @value cycle - Rebuild all three kernels.
+## @value reject - Reject a change that breaks a rule, then accept two others.
+## @value crash - Take back a kernel that crashes after 30 seconds.
+## @value hang - Take back a kernel that beats but no longer answers.
+
+## @param {Scenario} scenario - What the kernels do after a start. Another run can be started on the page.
+scenario: cycle
+
+##
+## @section Learning
+##
+
+## @param {bool} handbook - Install the handbook.
+handbook: true
+
+## @param {bool} lab - Install the exercises.
+lab: true
+
+##
+## @section Hosts
+##
+
+## @param {Hosts} hosts - Host names. A part without one has only a Service.
+## @field {string} machine - Host name of the machine's page.
+## @field {string} handbook - Host name of the handbook.
+## @field {string} lab - Host name of the exercises.
+hosts:
+  machine: ""
+  handbook: ""
+  lab: ""

@@ -1,0 +1,5 @@
+{{ include "selfos-web.site" (dict "root" . "start" "/lab/") }}
+---
+{{ include "selfos-web.service" . }}
+---
+{{ include "selfos-web.ingress" . }}

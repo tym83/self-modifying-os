@@ -1,0 +1,8 @@
+apiVersion: v2
+name: selfos-handbook
+description: "The documentation of the self-modifying OS, with its design and its specification"
+type: application
+version: 0.1.0
+icon: /logos/selfos-handbook.svg
+dependencies:
+  - {name: selfos-web, version: 0.1.0, repository: ""}

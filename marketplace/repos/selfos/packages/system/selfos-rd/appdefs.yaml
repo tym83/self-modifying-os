@@ -1,0 +1,70 @@
+# What this repository shows in the Cozystack catalog. The schema and the icon
+# of an application are not repeated here: tools/gen-appdefs.py takes them from
+# its chart.
+packageSource: selfos.apps
+variant: default
+artifactNamespace: cozy-system
+
+apps:
+  - component: selfos
+    kind: Selfos
+    plural: selfoses
+    singular: selfos
+    secrets: ["{prefix}{{ .name }}-credentials"]
+    services: ["{prefix}{{ .name }}"]
+    ingresses: ["{prefix}{{ .name }}"]
+    dashboard:
+      singular: Self-modifying OS
+      plural: Self-modifying OS
+      category: Operating Systems
+      description: A research machine whose kernels take turns rebuilding each other, with their consoles and rounds live in the browser
+      icon: logos/selfos.svg
+      tags: [operating-system, multikernel, amae, research]
+      keysOrder: [[apiVersion], [kind], [metadata], [metadata, name], [spec, scenario], [spec, idleMinutes], [spec, resources], [spec, resources, cpu], [spec, resources, memory], [spec, host], [spec, ingressClassName], [spec, tlsSecret]]
+
+  - component: selfos-handbook
+    kind: SelfosHandbook
+    plural: selfoshandbooks
+    singular: selfoshandbook
+    services: ["{prefix}{{ .name }}"]
+    ingresses: ["{prefix}{{ .name }}"]
+    dashboard:
+      singular: Self-modifying OS Handbook
+      plural: Self-modifying OS Handbooks
+      category: Operating Systems
+      description: The documentation of the self-modifying OS, with its design and its specification
+      icon: logos/selfos-handbook.svg
+      tags: [operating-system, documentation]
+      keysOrder: [[apiVersion], [kind], [metadata], [metadata, name], [spec, replicas], [spec, host], [spec, ingressClassName], [spec, tlsSecret]]
+
+  - component: selfos-lab
+    kind: SelfosLab
+    plural: selfoslabs
+    singular: selfoslab
+    services: ["{prefix}{{ .name }}"]
+    ingresses: ["{prefix}{{ .name }}"]
+    dashboard:
+      singular: Self-modifying OS Lab
+      plural: Self-modifying OS Labs
+      category: Operating Systems
+      description: Five exercises in the browser that run the protocol by which the kernels rebuild each other
+      icon: logos/selfos-lab.svg
+      tags: [operating-system, amae, webassembly, education]
+      keysOrder: [[apiVersion], [kind], [metadata], [metadata, name], [spec, replicas], [spec, host], [spec, ingressClassName], [spec, tlsSecret]]
+
+  - component: selfos-workbench
+    makesReleases: true
+    kind: SelfosWorkbench
+    plural: selfosworkbenches
+    singular: selfosworkbench
+    secrets: ["{prefix}{{ .name }}-machine-credentials"]
+    services: ["{prefix}{{ .name }}-machine", "{prefix}{{ .name }}-handbook", "{prefix}{{ .name }}-lab"]
+    ingresses: ["{prefix}{{ .name }}-machine", "{prefix}{{ .name }}-handbook", "{prefix}{{ .name }}-lab"]
+    dashboard:
+      singular: Self-modifying OS Workbench
+      plural: Self-modifying OS Workbenches
+      category: Operating Systems
+      description: The self-modifying OS with its handbook and its exercises, ordered as one application
+      icon: logos/selfos-workbench.svg
+      tags: [operating-system, multikernel, research, education]
+      keysOrder: [[apiVersion], [kind], [metadata], [metadata, name], [spec, scenario], [spec, handbook], [spec, lab], [spec, hosts], [spec, hosts, machine], [spec, hosts, handbook], [spec, hosts, lab]]
