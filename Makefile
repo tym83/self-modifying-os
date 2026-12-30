@@ -71,7 +71,7 @@ $(B)/infer-graph/libinfer.a: $(INFER_SRC) $(SPEC_H)
 	INFER_MODELS=$(MODEL_SET) INFER_MARCH=$(INFER_MARCH) nice sh tools/build-infer.sh graph
 $(B)/models-lock.h: tools/models.lock tools/modelslock.py
 	python3 tools/modelslock.py header $(MODEL_SET) $@
-$(B)/prompts.h: tools/gen-prompts.py shared/protected.txt $(sort $(wildcard shared/prompts/*.txt shared/prompts/corpus/*.txt))
+$(B)/prompts.h: tools/gen-prompts.py tools/lispc/compiler.lisp shared/protected.txt $(sort $(wildcard shared/prompts/*.txt shared/prompts/corpus/*.txt))
 	python3 tools/gen-prompts.py $@
 LIBGCC := $(shell gcc -print-libgcc-file-name)
 

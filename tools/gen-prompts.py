@@ -11,6 +11,7 @@ language rules of each target, the forced constraints of the candidates
 (mechanism 3).
 """
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +20,42 @@ P = os.path.join(ROOT, "shared", "prompts")
 
 def text(name):
     return open(os.path.join(P, name), encoding="utf-8").read().strip()
+
+
+# Common Lisp names a small model reaches for; the prompt names those that
+# tools/lispc does not compile, so the list stays true when lispc changes
+CL_HABITS = ("min max abs mod 1+ 1- evenp oddp plusp minusp signum floor ceiling round length nth nthcdr "
+             "first second third rest last reverse append aref elt char mapcar dolist loop do "
+             "return return-from lambda funcall apply reduce labels flet format print").split()
+
+
+def lispc_forms():
+    """The forms and operators tools/lispc compiles and the raw memory
+    primitives, read from its compiler, and the habitual Common Lisp names
+    it does not know: the language rules of the Lisp writers are generated
+    from the compiler they write for, not kept by hand."""
+    src = open(os.path.join(ROOT, "tools", "lispc", "compiler.lisp"), encoding="utf-8").read()
+    form = src[src.index("(defun comp-form"):src.index("(defun comp-call")]
+    cmp = src[src.index("(defparameter *cmp-ops*"):src.index("(defun comp-form")]
+    prim = src[src.index("(defun comp-prim"):src.index("(defun comp-defun")]
+    names = []
+    for n in re.findall(r'"([^"]+)" \. :\w+\)', cmp) + re.findall(r'\(string= name "([^"]+)"\)', form):
+        if n.lower() not in names:
+            names.append(n.lower())
+    mem = []
+    for n in re.findall(r'"(%(?:LD|ST)\d*)"', prim):
+        if n.lower() not in mem:
+            mem.append(n.lower())
+    if len(names) < 20 or "defun" in names or not mem:
+        raise SystemExit("gen-prompts: cannot read the forms of tools/lispc/compiler.lisp")
+    missing = [n for n in CL_HABITS if n not in names]
+    return " ".join(names), " ".join(sorted(mem)), ", ".join(dict.fromkeys(missing))
+
+
+def lisp_rules():
+    forms, mem, missing = lispc_forms()
+    return (text("lang-lisp.txt").replace("{lispc-forms}", forms).replace("{lispc-memory}", mem)
+            .replace("{lispc-missing}", missing))
 
 
 def c(s):
@@ -43,7 +80,8 @@ def main():
     out.append("static const char *const so_character[3] = {" + ", ".join(
         c(text(f"character-{k}.txt")) for k in ("time", "graph", "graphb")) + "};")
     for k in ("c", "lisp", "amae"):
-        out.append(f"static const char so_lang_{k}[] = {c(text(f'lang-{k}.txt'))};")
+        rules = lisp_rules() if k == "lisp" else text(f"lang-{k}.txt")
+        out.append(f"static const char so_lang_{k}[] = {c(rules)};")
     cons = [line.split("\t", 1) for line in text("constraints.txt").splitlines() if line.strip()]
     out.append("struct so_constraint { const char *name, *text; };")
     out.append(f"#define SO_CONSTRAINT_COUNT {len(cons)}u")
