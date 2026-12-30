@@ -208,6 +208,12 @@ def first_error(log):
     path in front: what the author's next candidate is told."""
     lines = [x.strip() for x in log.splitlines() if x.strip()]
     for x in lines:
+        # SBCL's reader: what the model wrote does not close its forms
+        # (scenario 15, granite-4.0-1b's min2); the stream and the store's
+        # path say nothing to the author
+        if "end of file on #<SB-SYS:FD-STREAM" in x:
+            return "lispc: the parentheses do not balance: a form is still open at the end of the code"
+    for x in lines:
         if x.startswith("lispc:"):
             return x
     for x in lines:

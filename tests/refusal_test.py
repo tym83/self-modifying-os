@@ -34,6 +34,12 @@ class FirstError(unittest.TestCase):
         self.assertEqual(bs.first_error(GCC), "error: comparison of unsigned expression in '>= 0' is always true "
                          "[-Werror=type-limits]")
 
+    def test_unbalanced(self):
+        log = ('end of file on #<SB-SYS:FD-STREAM for "file /home/ubuntu/m2/dev/build/m1b-store/m2-s15/'
+               'builder-graphb/work/kernels/graph/kernel.lisp" {10040CCBA3}> (in toplevel)\n')
+        self.assertEqual(bs.first_error(log),
+                         "lispc: the parentheses do not balance: a form is still open at the end of the code")
+
     def test_no_message(self):
         self.assertEqual(bs.first_error("make: *** [Makefile:1: x] Error 2\n"), "the build failed without a message")
 
