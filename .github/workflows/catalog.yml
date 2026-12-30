@@ -23,6 +23,9 @@ jobs:
           docker run --rm --entrypoint sh smos-machine -c 'cat /opt/smos/build/SHA256SUMS; du -sh /opt/smos /usr; qemu-system-x86_64 --version; gcc --version | head -1; dpkg -l ovmf | tail -1'
           docker save smos-machine | zstd -T0 -5 >machine.tar.zst
           ls -l machine.tar.zst
+          docker cp $(docker create smos-machine):/opt/smos/build/protocol.wasm protocol.wasm
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: protocol, path: protocol.wasm, retention-days: 2 }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: machine

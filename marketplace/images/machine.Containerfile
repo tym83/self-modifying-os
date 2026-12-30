@@ -9,12 +9,14 @@
 # The packages come from one day of the Ubuntu archive. The kernels' images
 # have to come out the same as on the project's stand: the Makefile refuses a
 # handoff blob whose hash is not the accepted one, and another SBCL.
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
+FROM ubuntu:noble-20261120.1@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
 ARG SNAPSHOT=20261209T000000Z
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update -qq \
- && apt-get install -qq --no-install-recommends ca-certificates >/dev/null \
- && printf 'APT::Snapshot "%s";\n' "${SNAPSHOT}" >/etc/apt/apt.conf.d/50snapshot \
+# The base image has no certificates yet, so the first update can't check whom it
+# talks to; apt checks the archive's own signature on everything it takes.
+RUN printf 'APT::Snapshot "%s";\n' "${SNAPSHOT}" >/etc/apt/apt.conf.d/50snapshot \
+ && apt-get update -qq -o Acquire::https::Verify-Peer=false \
+ && apt-get install -qq --no-install-recommends -o Acquire::https::Verify-Peer=false ca-certificates >/dev/null \
  && apt-get update -qq \
  && apt-get install -qq --no-install-recommends \
       gcc libc6-dev binutils make cmake sbcl=2:2.2.9-1ubuntu2 python3 rsync patch git \
