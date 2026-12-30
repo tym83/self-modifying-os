@@ -71,7 +71,8 @@ int tok_load(struct infer *m)
     tk->pre = PRE_GPT2;
     if (!gguf_str(&m->g, "tokenizer.ggml.pre", &pre)) {
         if ((pre.len == 9 && !memcmp(pre.p, "llama-bpe", 9)) || (pre.len == 6 && !memcmp(pre.p, "llama3", 6)) ||
-            (pre.len == 6 && !memcmp(pre.p, "refact", 6)) || (pre.len == 4 && !memcmp(pre.p, "dbrx", 4)))
+            (pre.len == 6 && !memcmp(pre.p, "refact", 6)) || (pre.len == 4 && !memcmp(pre.p, "dbrx", 4)) ||
+            (pre.len == 9 && !memcmp(pre.p, "smaug-bpe", 9))) /* SmolLM3: llama.cpp splits it as Llama 3 */
             tk->pre = PRE_LLAMA3;
         else if (pre.len == 5 && !memcmp(pre.p, "qwen2", 5))
             tk->pre = PRE_QWEN2;

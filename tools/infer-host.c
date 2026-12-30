@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../shared/infer/infer.h"
+#include "../shared/gen/selfos.h"
 
 static long sys(long n, long a, long b, long c, long d, long e, long f)
 {
@@ -115,9 +116,14 @@ int main(int argc, char **argv)
     size_t msize, tsize;
     char *model = slurp(argv[1], &msize);
     if (!model) { say("cannot read %s\n", argv[1]); return 2; }
-    /* about what the model slot leaves after 1 GB of weights and ggml's heap
-       (shared/spec.md: 3 GiB), so a model that loads here loads in a kernel */
-    size_t work = 1920ull << 20;
+    /* what the model slot leaves after the weights and ggml's heap
+       (shared/infer/worker.c: the disk header and the weights, rounded up
+       to 2 MiB, then 64 MiB of heap, in MODEL_SIZE of shared/spec.md), so a
+       model that loads and answers here loads and answers in a kernel */
+    size_t slot = (size_t)SO_MODEL_SIZE;
+    size_t work = slot - (((size_t)SO_MODEL_DISK_DATA + msize + 0x1FFFFF) & ~(size_t)0x1FFFFF) - (64ull << 20);
+    if (work > slot) { say("%s does not fit the model slot\n", argv[1]); return 2; }
+    say("WORK MiB=%lu\n", (unsigned long)(work >> 20));
     uint64_t t0 = infer_time_ns();
     int rc = infer_load(&M, model, msize, map(work), work, 2048);
     if (rc) { say("load failed %d\n", rc); return 1; }

@@ -1,5 +1,6 @@
-/* The transformer of the Llama, Qwen 2, Qwen 3 and Granite families on
- * ggml's CPU graph: RMS norm, rotary positions, grouped-query attention
+/* The transformer of the Llama, Qwen 2, Qwen 3, Granite and SmolLM3
+ * families on ggml's CPU graph: RMS norm, rotary positions (SmolLM3 leaves
+ * them out of every fourth layer), grouped-query attention
  * with a KV cache, SwiGLU, greedy decoding or seeded top-k sampling. One
  * thread. */
 #include "infer.h"
@@ -67,6 +68,7 @@ int infer_load(struct infer *m, const void *gguf, uint64_t size, void *work, uin
     else if (!strcmp(arch, "qwen2")) m->arch = ARCH_QWEN2;
     else if (!strcmp(arch, "qwen3")) m->arch = ARCH_QWEN3;
     else if (!strcmp(arch, "granite")) m->arch = ARCH_GRANITE;
+    else if (!strcmp(arch, "smollm3")) m->arch = ARCH_SMOLLM3;
     else return -3;
     uint32_t v;
     float f;
@@ -138,6 +140,9 @@ int infer_load(struct infer *m, const void *gguf, uint64_t size, void *work, uin
         LW(up, "ffn_up.weight", 1);
         LW(down, "ffn_down.weight", 1);
 #undef LW
+        /* SmolLM3 has no rotary positions in layers 3, 7, 11, ... (NoPE),
+           as llama.cpp's smollm3 model sets n_no_rope_layer_step = 4 */
+        L->nope = m->arch == ARCH_SMOLLM3 && (l + 1) % 4 == 0;
     }
 #undef W
 
@@ -245,10 +250,12 @@ static int eval(struct infer *m, const int32_t *toks, int n)
         struct ggml_tensor *v = lin(c, L->wv, L->bv, h);
         if (L->q_norm) q = norm(c, q, L->q_norm, m->eps);
         if (L->k_norm) k = norm(c, k, L->k_norm, m->eps);
-        q = ggml_rope_ext(c, q, pos, m->rope_freqs, m->n_rot, m->rope_mode, 0, m->rope_base, 1.0f, 0.0f, 1.0f,
-                          32.0f, 1.0f);
-        k = ggml_rope_ext(c, k, pos, m->rope_freqs, m->n_rot, m->rope_mode, 0, m->rope_base, 1.0f, 0.0f, 1.0f,
-                          32.0f, 1.0f);
+        if (!L->nope) {
+            q = ggml_rope_ext(c, q, pos, m->rope_freqs, m->n_rot, m->rope_mode, 0, m->rope_base, 1.0f, 0.0f, 1.0f,
+                              32.0f, 1.0f);
+            k = ggml_rope_ext(c, k, pos, m->rope_freqs, m->n_rot, m->rope_mode, 0, m->rope_base, 1.0f, 0.0f, 1.0f,
+                              32.0f, 1.0f);
+        }
         size_t row = (size_t)n_embd_kv * sizeof(float);
         ggml_build_forward_expand(gf, ggml_cpy(c, k, ggml_view_1d(c, m->kc[l], (int64_t)n * n_embd_kv,
                                                                     (size_t)m->n_past * row)));
@@ -300,7 +307,19 @@ int infer_chat(struct infer *m, const char *system, const char *user, char *out,
         parts[np++] = "<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>";
         parts[np++] = user;
         parts[np++] = "<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>";
-    } else { /* ChatML: Qwen, SmolLM */
+    } else if (m->arch == ARCH_SMOLLM3) {
+        /* the GGUF's template with reasoning off (/no_think), as llama.cpp
+           renders it: a metadata header, the system text, no <|im_end|>
+           after it (the template writes one only when tools are given), and
+           the empty thought block before the answer. The template writes
+           today's date; the kernels have no calendar, so the date is fixed. */
+        parts[np++] = "<|im_start|>system\n## Metadata\n\nKnowledge Cutoff Date: June 2025\n"
+                      "Today Date: 01 January 2027\nReasoning Mode: /no_think\n\n## Custom Instructions\n\n";
+        parts[np++] = system;
+        parts[np++] = "\n\n<|im_start|>user\n";
+        parts[np++] = user;
+        parts[np++] = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n";
+    } else { /* ChatML: Qwen, SmolLM2 */
         parts[np++] = "<|im_start|>system\n";
         parts[np++] = system;
         parts[np++] = "<|im_end|>\n<|im_start|>user\n";

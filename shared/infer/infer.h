@@ -66,10 +66,11 @@ struct tokenizer {
     char *scratch;
 };
 
-enum { ARCH_LLAMA, ARCH_QWEN2, ARCH_QWEN3, ARCH_GRANITE };
+enum { ARCH_LLAMA, ARCH_QWEN2, ARCH_QWEN3, ARCH_GRANITE, ARCH_SMOLLM3 };
 struct layer {
     struct ggml_tensor *attn_norm, *wq, *wk, *wv, *wo, *bq, *bk, *bv, *q_norm, *k_norm;
     struct ggml_tensor *ffn_norm, *gate, *up, *down;
+    int nope;          /* no rotary positions in this layer (SmolLM3) */
 };
 struct infer {
     struct gguf g;

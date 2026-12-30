@@ -74,6 +74,14 @@ $(B)/models-lock.h: tools/models.lock tools/modelslock.py
 $(B)/prompts.h: tools/gen-prompts.py tools/lispc/compiler.lisp shared/protected.txt $(sort $(wildcard shared/prompts/*.txt shared/prompts/corpus/*.txt))
 	python3 tools/gen-prompts.py $@
 LIBGCC := $(shell gcc -print-libgcc-file-name)
+# the runner as a Linux process (tools/infer-host.c), to compare its tokens
+# and greedy text with llama.cpp's on the stand host (docs/models.md); its
+# own memset and memcpy must stay loops, not calls to themselves
+$(B)/infer-host-run: tools/infer-host.c $(INFER_SRC) $(SPEC_H)
+	INFER_MARCH=$(INFER_MARCH) nice sh tools/build-infer.sh host
+	gcc -O2 -march=$(INFER_MARCH) -static -nostdlib -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-stack-protector -fno-pie -no-pie -ffunction-sections -Wl,--gc-sections -Ideps/llama.cpp/ggml/include \
+		-Wall -Werror tools/infer-host.c $(B)/infer-host/libinfer.a $(LIBGCC) -o $@
 
 # ---- time (C)
 TIME_C := $(sort $(wildcard kernels/time/*.c))
