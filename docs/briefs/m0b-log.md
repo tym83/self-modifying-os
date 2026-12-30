@@ -156,6 +156,41 @@
   through the kernel layer, which ADR-K1 rules out for decisions but not
   necessarily for arithmetic.
 
+## 2026-12-30 — stage 1: heavy protocol events in parts of bounded fuel
+
+### What was done
+- **Pin.** `kernel-compiler` and `kernel-bonds` in `tools/amae.lock` move
+  to Amae main e4e9f94 (tym83/amae#94 merged: numbered moments, about
+  850,000 wasm instructions a second under TCG); tree fe67c8c8, bonds blob
+  1cda50f4.
+- **Events in parts.** `host_turn` gives the current event at most the fuel
+  it is given, 400,000 from the host soul (about 0.5 s). When `wasm_run`
+  runs out, the call stays in `st["inst"]` with its stack, `st["busy"]` is 1
+  and the next turn resumes it. While an event is unfinished, no new event
+  is taken: protocol letters wait in `st["incoming"]`, machine answers in
+  `st["answers"]`, and `host_poll` is not run, so the requests the event
+  makes are forwarded after it ends. The debt is settled and the module's
+  letters leave only in the part that finishes the event, so DECISION,
+  restart and status letters, lineage writes and snapshots happen at the
+  same points as before. The start event still runs whole. Every part
+  prints `STEP kernel=relations n= event= fuel= ms= part= done=0|1`; the
+  last part adds `event_fuel=` and `event_ms=`, which m0b reports.
+- **m0b restart.** COM3 is searched for generation 2's BOOT line from the
+  halt on: in one run the line was already there when the test read
+  graph's SLOT start line.
+
+### Results (pod amae-build-2, /work/selfos-fuel)
+- With 800,000 fuel per part: run 1 `m0b: 11/11` (largest later part
+  800,031 fuel in 1,048 ms); run 2 `m0b: 10/11`, speed 2 failed on a part of
+  800,000 fuel in 1,611 ms and a whole event of 664,747 fuel in 1,435 ms
+  while the stand ran at half speed.
+- With 400,000: `m0: 10/10`, `m05: 7/7`, `m1a: 24/24`. m0b run 1
+  `10/11` (the restart race above, fixed before run 2; speed 2 passed with
+  its largest later part at 589 ms), then runs 2, 3 and 4 `m0b: 11/11`
+  three times in a row, largest later part 567, 1,003 and 582 ms (median
+  about 450 ms); the heaviest event, 4.78 M fuel, takes about 5.5 s across
+  its twelve parts.
+
 ## Requests to Amae
 
 1. **No path from Amae to the handoff.** `pf_machine` answers -38, and
