@@ -1,5 +1,7 @@
 A new rewrite rule in the graph kernel: every fifth beat the clock sends a
-greeting agent to the shell, and the new rule shell x greet prints it.
+greeting agent to the shell, and the new rule shell x greet prints it. The
+relations kernel, when it is the target, prints the same greeting every
+fifth beat.
 
 --- a/kernels/graph/net.lisp
 +++ b/kernels/graph/net.lisp
@@ -43,4 +45,17 @@ greeting agent to the shell, and the new rule shell x greet prints it.
 +       ((and (= ka +k-shell+) (= kb +k-greet+)) (rule-shell-greet a b))
         (t (say "RULE kernel=graph no rule for kinds " ka " and " kb)
            (list (act-free a) (act-free b)))))))
+ 
+--- a/kernels/relations/relations.amae
++++ b/kernels/relations/relations.amae
+@@ -252,6 +252,10 @@
+     end
+     durable t = tick / note "TICK_HZ"
+     say "HB kernel=relations t=" + t + " beat=" + mine + " hears=" + names
++    # the rule this candidate adds: a greeting every fifth beat
++    if mine % 5 == 0
++        say "GREET kernel=relations gen=" + gen + " rule=shell-greet beat=" + mine
++    end
+     say "STAT kernel=relations t=" + t + " recv_time=" + note "recv 0" + " sent_time=" + note "sent 0" + " stream_time=" + note "stream 0" + " seq_time=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 0 to 2 consumer") + " recv_graph=" + note "recv 1" + " sent_graph=" + note "sent 1" + " seq_graph=" + (u64 (note "SO_RING_CONSUMER_LAST_SEQ") of region "ring 1 to 2 consumer") + " full_time=" + note "full 0" + " full_graph=" + note "full 1"
+ end
  

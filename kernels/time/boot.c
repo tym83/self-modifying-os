@@ -246,7 +246,7 @@ static i32 start_partition(u8 kernel, u32 gen)
     }
     char cpus[32];
     print_cpus(p, cpus);
-    kprintf("START kernel=%s gen=%u cpus=%s rc=%d\n", kernel == SO_KERNEL_GRAPH ? "graph" : "graph-b", gen, cpus, rc);
+    kprintf("START kernel=%s gen=%u cpus=%s rc=%d\n", kernel == SO_KERNEL_GRAPH ? "graph" : SELFOS_THIRD, gen, cpus, rc);
     return rc;
 }
 

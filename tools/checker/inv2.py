@@ -10,7 +10,10 @@ image bytes and, where given, its symbol map:
      inside an executable segment is analysed as code, whatever its section
      flags say (code hidden in a section without SHF_EXECINSTR);
   3. outside .handoff no instruction is a VMX, SVM or SMX (GETSEC)
-     instruction, also found by a raw opcode scan of the executable bytes;
+     instruction, also found by a raw opcode scan of the executable bytes
+     (a match inside the rel32 displacement of a direct branch or call is
+     that instruction's operand, unless a branch target or an image
+     constant points into the instruction);
   4. outside .handoff every WRMSR writes an MSR on the allow list (only
      IA32_EFER): ECX must be a constant on the allow list by the dataflow of
      the WRMSR's basic block. A block starts at every direct branch target,
@@ -557,11 +560,29 @@ def check_code(path, sec, extra_targets, syms, cr3_ok, ho_range, own=0):
         step(block, base, ops)
         after_branch = bool(re.match(r"^(j[a-z]*|ret[a-z]*|iret[a-z]*|ud2|hlt|sysret|loop)$", base)) or \
             base.startswith("call")
+    # A raw match that lies wholly inside the rel32 displacement of a direct
+    # jmp, jcc or call is part of that decoded instruction, not one of its
+    # own, unless something can start executing inside the instruction: a
+    # direct branch target or an image constant (a possible indirect target)
+    # pointing past its first byte. Then it is reported like any other.
+    disp = {}
+    for (addr, text), nxt in zip(insns, insns[1:] + [(sec["addr"] + sec["size"], "")]):
+        parts = text.split(None, 1)
+        if parts and (parts[0].startswith("j") or parts[0].startswith("call")) and len(parts) > 1 \
+                and re.match(r"[0-9a-f]+\b", parts[1]) and nxt[0] - addr >= 5:
+            for b in range(nxt[0] - 4, nxt[0]):
+                disp[b] = (addr, nxt[0])
     for pat, what in RAW_PATTERNS:
         for m in pat.finditer(sec["bytes"]):
             a = sec["addr"] + m.start()
-            if not ho_range[0] <= a < ho_range[1]:
-                problems.append(f"{where}+{a:#x}: opcode bytes of {what}")
+            if ho_range[0] <= a < ho_range[1]:
+                continue
+            span = {disp.get(b) for b in range(a, sec["addr"] + m.end())}
+            if len(span) == 1 and None not in span:
+                start, end = span.pop()
+                if not any(start < t < end for t in leaders):
+                    continue
+            problems.append(f"{where}+{a:#x}: opcode bytes of {what}")
     return problems
 
 

@@ -24,7 +24,7 @@
 (defmacro word (base k) `(%ld (+ ,base (* 8 ,k))))
 
 (defun peer-name (k)
-  (cond ((= k 0) "time") ((= k 1) "graph") (t "graph-b")))
+  (cond ((= k 0) "time") ((= k 1) "graph") (t (third-name))))
 
 ;;; the two other kernels, in kernel-ID order
 (defun peer-a () (if (= +self+ 0) 1 0))
@@ -506,7 +506,7 @@
       ((null words) nil)
       ((and (word-is (car words) "corrupt") (cdr words))
        (let ((k (cond ((word-is (car (cdr words)) "graph") +kernel-graph+)
-                      ((or (word-is (car (cdr words)) "graph-b") (word-is (car (cdr words)) "table")) +kernel-table+)
+                      ((or (word-is (car (cdr words)) (third-name)) (word-is (car (cdr words)) "table")) +kernel-table+)
                       (t +kernel-time+)))
              (s (new-agent +k-scribble+)))
          (setf (node-d s 0) (+ 12345 (%ld +ticks-word+)))

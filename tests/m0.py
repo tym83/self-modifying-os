@@ -34,6 +34,11 @@ def accel_args(cpu=None):
         raise SystemExit(f"SELFOS_ACCEL={ACCEL}: use tcg or kvm")
     return ["-accel", "tcg"] + (["-cpu", cpu] if cpu else [])
 RUN = os.path.join(BUILD, "m0-run")
+# The kernel in partition 3, as the Makefile's THIRD names it: the relations
+# kernel (milestone 0b) or the interim graph-b. Every test names it through
+# THIRD, in the log lines of all three kernels, and loads THIRD_IMAGE.
+THIRD = "graph-b" if os.environ.get("THIRD", "relations") in ("graph-b", "graphb") else "relations"
+THIRD_IMAGE = "graphb" if THIRD == "graph-b" else "relations"
 
 TIME_RANGE = (0x01000000, 0x10000000)
 GRAPH_RANGE = (0x10000000, 0x30000000)
