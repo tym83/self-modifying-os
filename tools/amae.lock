@@ -5,7 +5,8 @@
 # it moves to `elsewhere` and `ask machine`.
 # Fields: name, repository, commit, git object id of what is copied, path.
 #
-# The commits are not merged in the Amae repository yet, so they are copied
+# The protocol commits are not merged in the Amae repository; the kernel
+# commit is Amae main (tym83/amae#94). All of them are copied
 # from a clone with `git archive` (docs/briefs/m1b-log.md shows the command)
 # into deps/amae (the whole tree of the compiler commit) and deps/bonds
 # (lib/bonds.amae of the bonds commit). tools/build-protocol.sh recomputes
