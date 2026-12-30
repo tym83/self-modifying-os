@@ -1,6 +1,7 @@
 /* The transformer of the Llama, Qwen 2, Qwen 3 and Granite families on
  * ggml's CPU graph: RMS norm, rotary positions, grouped-query attention
- * with a KV cache, SwiGLU, greedy decoding. One thread. */
+ * with a KV cache, SwiGLU, greedy decoding or seeded top-k sampling. One
+ * thread. */
 #include "infer.h"
 #include "ggml-cpu.h"
 
@@ -170,8 +171,52 @@ static struct ggml_tensor *lin(struct ggml_context *c, struct ggml_tensor *w, st
     return b ? ggml_add(c, y, b) : y;
 }
 
-/* evaluate n tokens at positions n_past.. and leave the greedy choice for
- * the last one in m->next */
+void infer_sampling(struct infer *m, uint32_t temp_milli, uint64_t seed)
+{
+    m->temp_milli = temp_milli;
+    m->rng = seed ? seed : 0x9E3779B97F4A7C15ull;
+}
+
+/* xorshift64*: small, and the same on every build of the runner */
+static uint64_t rnd(struct infer *m)
+{
+    uint64_t x = m->rng;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    m->rng = x;
+    return x * 0x2545F4914F6CDD1Dull;
+}
+
+/* the next token from the logits: the most likely one, or with a
+ * temperature a draw from the INFER_TOP_K most likely ones. Greedy decoding
+ * gave a small model the same answer to every candidate of a round that
+ * only differed in its constraint line (scenario 15). */
+static int32_t choose(struct infer *m, const float *lg, int n)
+{
+    int best = 0;
+    for (int i = 1; i < n; i++)
+        if (lg[i] > lg[best]) best = i;
+    if (!m->temp_milli) return best;
+    int top[INFER_TOP_K], k = 0;
+    for (int i = 0; i < n; i++) {
+        if (k == INFER_TOP_K && lg[i] <= lg[top[k - 1]]) continue;
+        int j = k < INFER_TOP_K ? k++ : k - 1;
+        while (j > 0 && lg[top[j - 1]] < lg[i]) { top[j] = top[j - 1]; j--; }
+        top[j] = i;
+    }
+    float w[INFER_TOP_K], sum = 0.0f, t = (float)m->temp_milli / 1000.0f;
+    for (int i = 0; i < k; i++) sum += w[i] = expf((lg[top[i]] - lg[best]) / t);
+    float r = (float)(rnd(m) >> 40) / (float)(1ull << 24) * sum;
+    for (int i = 0; i < k; i++) {
+        if (r < w[i]) return top[i];
+        r -= w[i];
+    }
+    return top[k - 1];
+}
+
+/* evaluate n tokens at positions n_past.. and leave the choice for the
+ * last one in m->next */
 static int eval(struct infer *m, const int32_t *toks, int n)
 {
     if (m->n_past + n > m->n_ctx) return -1;
@@ -232,11 +277,7 @@ static int eval(struct infer *m, const int32_t *toks, int n)
     ggml_build_forward_expand(gf, logits);
     enum ggml_status st = ggml_graph_compute_with_ctx(c, gf, 1);
     if (st != GGML_STATUS_SUCCESS) { ggml_free(c); return -3; }
-    const float *lg = logits->data;
-    int best = 0;
-    for (int i = 1; i < (int)logits->ne[0]; i++)
-        if (lg[i] > lg[best]) best = i;
-    m->next = best;
+    m->next = choose(m, logits->data, (int)logits->ne[0]);
     m->n_past += n;
     m->evals++;
     ggml_free(c);

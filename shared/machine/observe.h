@@ -696,6 +696,7 @@ static int condense_step(void)
             j->cap = MODEL_OUT;
             j->max_tokens = 160;
             j->stop_block = 0;
+            j->temp_milli = 0; /* greedy: the condensed tasks stay reproducible */
         }
         model_post(MODEL_OP_CHAT);
         ms.condense = 2;

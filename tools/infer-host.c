@@ -111,7 +111,7 @@ static int num(const char *s) { int v = 0; while (*s >= '0' && *s <= '9') v = v 
 static struct infer M;
 int main(int argc, char **argv)
 {
-    if (argc < 4) { say("usage: infer-host MODEL tokens|raw|chat ...\n"); return 2; }
+    if (argc < 4) { say("usage: infer-host MODEL tokens|raw|chat ... (chat SYS USER MAXT [TEMP_MILLI SEED])\n"); return 2; }
     size_t msize, tsize;
     char *model = slurp(argv[1], &msize);
     if (!model) { say("cannot read %s\n", argv[1]); return 2; }
@@ -140,6 +140,8 @@ int main(int argc, char **argv)
         char *u = slurp(argv[4], &us);
         if (infer_chat(&M, a, u, prompt, sizeof prompt) < 0) return 1;
         maxt = num(argv[5]);
+        /* chat SYSTEM USER MAXT [TEMP_MILLI SEED]: sampled as a later candidate */
+        if (argc > 7) infer_sampling(&M, (uint32_t)num(argv[6]), (uint64_t)num(argv[7]));
     } else {
         memcpy(prompt, a, tsize + 1);
         maxt = num(argv[4]);

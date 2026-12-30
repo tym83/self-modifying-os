@@ -86,10 +86,16 @@ struct infer {
     uint64_t compute_size;
     int n_past;
     int32_t *hist;     /* the tokens whose keys and values the cache holds */
-    int32_t next;      /* the greedy choice after the last evaluation */
+    int32_t next;      /* the choice after the last evaluation */
     uint64_t evals, tokens_in, tokens_out;
     int stop_block;    /* infer_generate stops after the first closed ``` block */
+    /* 0: greedy decoding; otherwise the temperature in thousandths, and the
+       next token is drawn from the INFER_TOP_K most likely ones with the
+       generator below, seeded per answer: the same seed gives the same text */
+    uint32_t temp_milli;
+    uint64_t rng;
 };
+#define INFER_TOP_K 40
 
 void *arena(struct infer *m, uint64_t n);
 int tok_load(struct infer *m);
@@ -112,4 +118,6 @@ int infer_chat(struct infer *m, const char *system, const char *user, char *out,
  * cache keeps the tokens of the previous call: a prompt that starts with
  * them is evaluated only from where it differs. */
 int infer_generate(struct infer *m, const char *prompt, int max_tokens, char *out, int cap);
+/* greedy decoding (temp_milli 0) or sampling at temp_milli / 1000 from seed */
+void infer_sampling(struct infer *m, uint32_t temp_milli, uint64_t seed);
 #endif

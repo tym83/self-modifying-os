@@ -13,8 +13,10 @@
  *                  it, compare with the pin compiled in from
  *                  tools/models.lock, and load it; result 0 or a reason
  *   MODEL_OP_CHAT  system and user text through the family's chat template,
- *                  greedy generation of at most max_tokens into out (with
- *                  stop_block, only until the first fenced block closes)
+ *                  generation of at most max_tokens into out (with
+ *                  stop_block, only until the first fenced block closes):
+ *                  greedy with temp_milli 0, else sampled at that
+ *                  temperature (thousandths) from seed
  * The CPU is stopped with INIT by the kernel when the slot is given back.
  *
  * The model CPU calls nothing in the kernel: its memory comes from a heap
@@ -44,6 +46,9 @@ struct model_job {
     const char *system, *user;
     char *out;
     uint32_t cap, max_tokens;
+    uint32_t temp_milli;     /* CHAT: 0 greedy, else the sampling temperature in thousandths */
+    uint32_t pad2;
+    uint64_t seed;           /* CHAT: the sampling seed */
     /* outputs and counters */
     uint8_t sha256[32];
     uint64_t load_ns, gen_ns, tokens_in, tokens_out, bytes;
