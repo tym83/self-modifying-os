@@ -22,14 +22,14 @@ RUN printf 'APT::Snapshot "%s";\n' "${SNAPSHOT}" >/etc/apt/apt.conf.d/50snapshot
       gcc libc6-dev binutils make cmake sbcl=2:2.2.9-1ubuntu2 python3 rsync patch git \
       qemu-system-x86 ovmf >/dev/null \
  && rm -rf /var/lib/apt/lists/*
-# tools/build-wasm-freestanding.sh asks git for the commit of deps/wasm3, which
-# another user owns here.
+# The builds ask git for the commits of deps/wasm3 and deps/wamr, which another
+# user owns here.
 RUN git config --system --add safe.directory '*'
 
 FROM base AS build
 RUN apt-get update -qq \
  && apt-get install -qq --no-install-recommends g++ curl clang-18 lld-18 >/dev/null
-WORKDIR /opt/smos
+WORKDIR /opt/selfos
 COPY Makefile LICENSE ./
 COPY boot boot
 COPY kernels kernels
@@ -57,7 +57,7 @@ RUN set -eu; mkdir -p /out/build/m1a /out/deps/wabt-1.0.36/bin /out/tests/rounds
     cp -a tests/corpus /out/tests/; cp -a tests/rounds/patches /out/tests/rounds/; \
     cp -a deps/wasm3 deps/wamr /out/deps/; \
     cp -a deps/wabt-1.0.36/bin/wat2wasm deps/wabt-1.0.36/bin/wasm-validate /out/deps/wabt-1.0.36/bin/; \
-    rm -rf /out/deps/wamr/.git /out/deps/wamr/samples /out/deps/wamr/tests /out/deps/wamr/doc \
+    rm -rf /out/deps/wamr/samples /out/deps/wamr/tests /out/deps/wamr/doc \
       /out/deps/wamr/test-tools /out/deps/wamr/language-bindings /out/deps/wasm3/test /out/deps/wasm3/docs; \
     cp build/time.elf build/graph-g1.elf build/graph-g2.elf build/graphb-g1.elf build/protocol.wasm build/SHA256SUMS /out/build/; \
     cp build/m1a/boot.img /out/build/m1a/; \
@@ -66,10 +66,10 @@ RUN set -eu; mkdir -p /out/build/m1a /out/deps/wabt-1.0.36/bin /out/tests/rounds
     curl -fsSL https://raw.githubusercontent.com/WebAssembly/wabt/1.0.36/LICENSE -o /out/licenses/wabt
 
 FROM base
-COPY --from=build /out /opt/smos
+COPY --from=build /out /opt/selfos
 COPY marketplace/machine /opt/machine
-COPY marketplace/THIRD-PARTY.md /opt/smos/licenses/README.md
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/data SMOS_ROOT=/opt/smos SMOS_DATA=/data
+COPY marketplace/THIRD-PARTY.md /opt/selfos/licenses/README.md
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/data SELFOS_ROOT=/opt/selfos SELFOS_DATA=/data
 RUN install -d -o 10001 -g 10001 /data
 VOLUME /data
 USER 10001:10001

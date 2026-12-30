@@ -1,0 +1,15 @@
+##
+## @section Serving
+##
+
+## @param {int} replicas - Number of replicas.
+replicas: 1
+
+## @param {string} [host] - Host name to serve the pages at. Empty means only a Service inside the cluster.
+host: ""
+
+## @param {string} [ingressClassName] - Ingress class for the host. Empty means the one of the tenant, or the cluster's default.
+ingressClassName: ""
+
+## @param {string} [tlsSecret] - Secret with the certificate for the host. Leave it empty in Cozystack, which gets a certificate itself.
+tlsSecret: ""

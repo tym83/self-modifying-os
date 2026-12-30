@@ -1,0 +1,39 @@
+##
+## @section Run
+##
+
+## @enum {string} Scenario - What the kernels are asked to do.
+## @value cycle - Rebuild all three kernels.
+## @value reject - Reject a change that breaks a rule, then accept two others.
+## @value crash - Take back a kernel that crashes after 30 seconds.
+## @value hang - Take back a kernel that beats but no longer answers.
+
+## @param {Scenario} scenario - What the kernels do after a start. Another run can be started on the page.
+scenario: cycle
+
+## @param {int} idleMinutes - Minutes after the last round at which the machine is powered off. 0 leaves it on.
+idleMinutes: 30
+
+##
+## @section Resources
+##
+
+## @param {Resources} resources - Processor time and memory. The machine runs only with at least the defaults.
+## @field {quantity} cpu - Limit of processor time.
+## @field {quantity} memory - Memory, requested and limited.
+resources:
+  cpu: "4"
+  memory: 4Gi
+
+##
+## @section Serving
+##
+
+## @param {string} [host] - Host name to serve the page at. Empty means only a Service inside the cluster.
+host: ""
+
+## @param {string} [ingressClassName] - Ingress class for the host. Empty means the one of the tenant, or the cluster's default.
+ingressClassName: ""
+
+## @param {string} [tlsSecret] - Secret with the certificate for the host. Leave it empty in Cozystack, which gets a certificate itself.
+tlsSecret: ""

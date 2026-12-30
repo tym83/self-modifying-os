@@ -1,0 +1,78 @@
+{{- $name := printf "%s-credentials" .Release.Name }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace $name | default dict }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "selfos-web.labels" . | nindent 4 }}
+data:
+  user: {{ "visitor" | b64enc }}
+  # Made once and kept by every upgrade.
+  password: {{ dig "data" "password" (randAlphaNum 20 | b64enc) $old }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "selfos-web.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # Two machines at once would take twice the memory, and a page shows one.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "selfos-web.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "selfos-web.selector" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      # The build service compiles the kernels with the native gcc.
+      nodeSelector: {kubernetes.io/arch: amd64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: machine
+          image: {{ .Files.Get "images/machine.tag" | trim | quote }}
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - {name: SELFOS_SCENARIO, value: {{ .Values.scenario | quote }}}
+            - {name: SELFOS_IDLE_MINUTES, value: {{ .Values.idleMinutes | quote }}}
+            - name: SELFOS_USER
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: user}}
+            - name: SELFOS_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: password}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "1"
+              memory: {{ .Values.resources.memory | quote }}
+            limits:
+              cpu: {{ .Values.resources.cpu | quote }}
+              memory: {{ .Values.resources.memory | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        # The disks and the memory of the machine, and the trees of the build
+        # service. A run starts with an empty one.
+        - {name: data, emptyDir: {sizeLimit: 6Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
+---
+{{ include "selfos-web.service" . }}
+---
+{{ include "selfos-web.ingress" . }}

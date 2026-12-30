@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "selfos-lab",
+  "type": "object",
+  "$comment": "The root is open on purpose: Cozystack adds its own keys, _cluster and _namespace, to the values of every application.",
+  "properties": {
+    "replicas": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 1,
+      "description": "Number of replicas."
+    },
+    "host": {
+      "type": "string",
+      "description": "Host name to serve the pages at. Empty means only a Service inside the cluster.",
+      "default": "",
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$"
+    },
+    "ingressClassName": {
+      "type": "string",
+      "description": "Ingress class for the host. Empty means the one of the tenant, or the cluster's default.",
+      "default": "",
+      "maxLength": 253
+    },
+    "tlsSecret": {
+      "type": "string",
+      "description": "Secret with the certificate for the host. Leave it empty in Cozystack, which gets a certificate itself.",
+      "default": "",
+      "maxLength": 253
+    }
+  }
+}

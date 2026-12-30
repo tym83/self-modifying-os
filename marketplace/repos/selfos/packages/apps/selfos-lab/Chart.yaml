@@ -1,0 +1,8 @@
+apiVersion: v2
+name: selfos-lab
+description: "Exercises in the browser that run the kernels' protocol, compiled from Amae to WebAssembly"
+type: application
+version: 0.1.0
+icon: /logos/selfos-lab.svg
+dependencies:
+  - {name: selfos-web, version: 0.1.0, repository: ""}

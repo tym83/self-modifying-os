@@ -1,0 +1,8 @@
+apiVersion: v2
+name: selfos
+description: "A machine whose kernels take turns rebuilding each other, with their consoles and rounds live in the browser"
+type: application
+version: 0.1.0
+icon: /logos/selfos.svg
+dependencies:
+  - {name: selfos-web, version: 0.1.0, repository: ""}

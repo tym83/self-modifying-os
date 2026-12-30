@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Follows one run of the machine from outside and measures it.
 
-    measure.py URL USER PASSWORD [--minutes N] [--scenario NAME] [--expect G,G,G]
+    measure.py URL USER PASSWORD [--minutes N] [--scenario NAME] [--expect G,G,G] [--faults]
 
 Reads the same /api the page reads. Prints the time of the first line, of the
 first heartbeat of each kernel, of every record of the lineage, and of the end.
 Fails when the rounds do not end in N minutes, when the chain does not verify,
-when a kernel took over from a silent one, or when the generations are not the
-expected ones.
+when the generations are not the expected ones, or, without --faults, when a
+kernel found another one silent.
 """
 import argparse
 import base64
@@ -23,6 +23,7 @@ ap.add_argument("password")
 ap.add_argument("--minutes", type=float, default=60)
 ap.add_argument("--scenario")
 ap.add_argument("--expect", default="2,2,2")
+ap.add_argument("--faults", action="store_true", help="the run contains a planted fault, so a kernel may fall silent")
 a = ap.parse_args()
 AUTH = {"Authorization": "Basic " + base64.b64encode(f"{a.user}:{a.password}".encode()).decode()}
 
@@ -77,7 +78,7 @@ for r in s["records"]:
 out["generations"] = s["records"][-1]["generations"]
 print("RESULT", json.dumps(out))
 print("\n".join(takeovers[:10]))
-good = (s["phase"] == "finished" and not s["problem"] and not takeovers
+good = (s["phase"] == "finished" and not s["problem"] and (a.faults or not takeovers)
         and out["generations"] == [int(g) for g in a.expect.split(",")])
 if not good:
     print("\n".join(line for line in log[-60:]))

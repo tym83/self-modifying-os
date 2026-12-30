@@ -1,0 +1,5 @@
+apiVersion: v2
+name: selfos-web
+description: The parts that the web applications of the self-modifying OS share
+type: library
+version: 0.1.0

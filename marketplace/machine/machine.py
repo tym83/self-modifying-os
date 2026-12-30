@@ -12,8 +12,8 @@ the serial ports as QEMU delivers them, the lineage disk read with
 tools/lineage.py, and the log of the build service. Every line carries the time
 at which it arrived, in seconds since power-on.
 
-Settings come from the environment: SMOS_ROOT, SMOS_DATA, SMOS_SCENARIO,
-SMOS_IDLE_MINUTES, SMOS_USER, SMOS_PASSWORD, SMOS_PORT.
+Settings come from the environment: SELFOS_ROOT, SELFOS_DATA, SELFOS_SCENARIO,
+SELFOS_IDLE_MINUTES, SELFOS_USER, SELFOS_PASSWORD, SELFOS_PORT.
 """
 import base64
 import collections
@@ -31,8 +31,8 @@ import sys
 import threading
 import time
 
-ROOT = os.environ.get("SMOS_ROOT", "/opt/smos")
-DATA = os.environ.get("SMOS_DATA", "/data")
+ROOT = os.environ.get("SELFOS_ROOT", "/opt/selfos")
+DATA = os.environ.get("SELFOS_DATA", "/data")
 BUILD = os.path.join(ROOT, "build")
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
@@ -45,7 +45,9 @@ from selfos_spec import C  # noqa: E402
 CONSOLES = {1: "time", 2: "graph", 3: "graph-b"}
 # Lines that a healthy kernel repeats for ever. They are kept apart, so that
 # they never push the interesting ones out of the history.
-CHATTER = re.compile(r"^(HB|STAT) ")
+CHATTER = re.compile(r"^(HB|STAT|WORK) ")
+# The firmware clears the screen of a terminal that is not there.
+ESCAPES = re.compile(r"\x1b\[[0-9;=?]*[A-Za-z]")
 
 
 def task(mask, patch, probation=20, limit=1800):
@@ -233,7 +235,7 @@ class Machine:
                 return
             *lines, part = (part + data).split(b"\n")
             for raw in lines:
-                line = raw.decode(errors="replace").replace("\x1b", "").rstrip("\r")
+                line = ESCAPES.sub("", raw.decode(errors="replace")).replace("\x1b", "").rstrip("\r")
                 self.note(name, line)
                 self.history.add(self.elapsed(), name, line)
 
@@ -250,7 +252,7 @@ class Machine:
     def read_lineage(self):
         """New records of the lineage, read from the disk as they are written."""
         base, idle = C["DISK_LINEAGE_LBA"] * C["SECTOR_SIZE"], None
-        limit = float(os.environ.get("SMOS_IDLE_MINUTES", "30")) * 60
+        limit = float(os.environ.get("SELFOS_IDLE_MINUTES", "30")) * 60
         while not self.off.wait(1):
             try:
                 with open(self.disk, "rb") as f:
@@ -363,8 +365,8 @@ class Keeper:
 
 
 KEEPER = Keeper()
-USER = os.environ.get("SMOS_USER") or "visitor"
-PASSWORD = os.environ.get("SMOS_PASSWORD", "")
+USER = os.environ.get("SELFOS_USER") or "visitor"
+PASSWORD = os.environ.get("SELFOS_PASSWORD", "")
 READERS = threading.BoundedSemaphore(64)
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml")}
@@ -520,13 +522,13 @@ class Server(http.server.ThreadingHTTPServer):
 
 def main():
     global PASSWORD
-    scenario = os.environ.get("SMOS_SCENARIO") or "cycle"
+    scenario = os.environ.get("SELFOS_SCENARIO") or "cycle"
     if scenario not in SCENARIOS:
-        sys.exit(f"SMOS_SCENARIO: {scenario} is not one of {', '.join(SCENARIOS)}")
-    port = int(os.environ.get("SMOS_PORT", "8080"))
+        sys.exit(f"SELFOS_SCENARIO: {scenario} is not one of {', '.join(SCENARIOS)}")
+    port = int(os.environ.get("SELFOS_PORT", "8080"))
     if not PASSWORD:
         PASSWORD = secrets.token_urlsafe(12)
-        print(f"user {USER}, password {PASSWORD} (set SMOS_PASSWORD to choose one)", flush=True)
+        print(f"user {USER}, password {PASSWORD} (set SELFOS_PASSWORD to choose one)", flush=True)
 
     def leave(*_):
         KEEPER.stop()

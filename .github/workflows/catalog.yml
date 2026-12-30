@@ -1,54 +1,133 @@
 name: catalog
 
+# The Cozystack catalog in marketplace/: its charts and entries, the machine,
+# which boots and rebuilds its kernels in an unprivileged pod, the handbook, and
+# the lab, each exercise solved rightly and wrongly in a browser.
+#
+# Started by hand, or by a commit that says [measure], it also measures how the machine runs with less processor time
+# and memory; the chart's defaults come from there.
 on:
+  pull_request:
   push:
     branches: ['feat/cozystack-catalog']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: catalog-${{ github.ref }}
+  group: catalog-checks-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned by commit; the comment names the release.
 jobs:
-  machine:
+  checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker build -f marketplace/images/machine.Containerfile -t smos-machine .
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: |
-          docker image inspect --format 'machine image: {{.Size}} bytes' smos-machine
-          docker run --rm --entrypoint sh smos-machine -c 'cat /opt/smos/build/SHA256SUMS; du -sh /opt/smos /usr; qemu-system-x86_64 --version; gcc --version | head -1; dpkg -l ovmf | tail -1'
-          docker save smos-machine | zstd -T0 -5 >machine.tar.zst
-          ls -l machine.tar.zst
-          docker cp $(docker create smos-machine):/opt/smos/build/protocol.wasm protocol.wasm
+          marketplace/tools/cozypkg.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: The catalog, and the mistakes its checks have to notice
+        run: make -C marketplace check
+      - run: shellcheck marketplace/tools/*.sh marketplace/labs/build.sh marketplace/labs/tests/run.sh
+
+  machine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: docker build -f marketplace/images/machine.Containerfile -t ghcr.io/tym83/self-modifying-os/machine:dev .
+      - name: Hand it over
+        run: |
+          image=ghcr.io/tym83/self-modifying-os/machine:dev
+          docker image inspect --format 'machine: {{.Size}} bytes' "$image"
+          docker run --rm --entrypoint sh "$image" -c 'cat /opt/selfos/build/SHA256SUMS; ls /opt/selfos/licenses; qemu-system-x86_64 --version | head -1'
+          id=$(docker create "$image")
+          docker cp "$id:/opt/selfos/build/protocol.wasm" protocol.wasm
+          docker save "$image" | zstd -T0 -5 >machine.tar.zst
+          ls -l machine.tar.zst protocol.wasm
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: protocol, path: protocol.wasm, retention-days: 2 }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: machine
-          path: machine.tar.zst
-          retention-days: 2
-          compression-level: 0
+        with: { name: machine, path: machine.tar.zst, retention-days: 2, compression-level: 0 }
 
-  measure:
+  site:
     needs: machine
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: marketplace/site/go.mod
+          cache-dependency-path: marketplace/site/go.sum
+      - name: Handbook generator
+        working-directory: marketplace/site
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: protocol }
+      - name: Build
+        run: marketplace/labs/build.sh protocol.wasm
+      - name: The project's golden tests, on the engine of the lab
+        run: node marketplace/labs/tests/golden.mjs marketplace/_output/site
+      - name: The image
+        run: |
+          docker build -q -f marketplace/images/site.Containerfile -t ghcr.io/tym83/self-modifying-os/site:dev marketplace/_output/site
+          docker image inspect --format 'site: {{.Size}} bytes' ghcr.io/tym83/self-modifying-os/site:dev
+          docker run -d --name site -p 8080:8080 --read-only --tmpfs /tmp --user 101:101 --cap-drop ALL ghcr.io/tym83/self-modifying-os/site:dev
+          for path in "" handbook/ lab/ lab/engine/protocol.wasm lab/pyodide/pyodide.mjs lab/licenses/pyodide.txt; do
+            curl -fsS --retry 10 --retry-all-errors -o /dev/null -w "%{http_code} %{content_type} ${path}\n" "http://127.0.0.1:8080/${path}"
+          done
+          docker save ghcr.io/tym83/self-modifying-os/site:dev | zstd -T0 -5 >site.tar.zst
+      - name: Every exercise, right and wrong, in the image
+        run: NETWORK=host SITE=http://127.0.0.1:8080 marketplace/labs/tests/run.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: site, path: site.tar.zst, retention-days: 2, compression-level: 0 }
+
+  cluster:
+    needs: [machine, site]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: '{machine,site}', path: images, merge-multiple: true }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          chmod +x "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >>"$GITHUB_PATH"
+      - name: Install and watch, as INSTALL.md says
+        run: marketplace/tests/cluster.sh images
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with: { name: evidence, path: evidence, retention-days: 7, if-no-files-found: ignore }
+
+  measure:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[measure]')
+    needs: machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { cpus: 4, memory: 8g }
-          - { cpus: 3, memory: 6g }
-          - { cpus: 2, memory: 4g }
-          - { cpus: 1.5, memory: 4g }
-          - { cpus: 1, memory: 4g }
-          - { cpus: 4, memory: 3g }
           - { cpus: 4, memory: 2g }
+          - { cpus: 3, memory: 2g }
+          - { cpus: 2, memory: 2g }
+          - { cpus: 1.5, memory: 2g }
+          - { cpus: 1, memory: 2g }
           - { cpus: 4, memory: 1g }
+          - { cpus: 4, memory: 768m }
+          - { cpus: 4, memory: 512m }
+          - { cpus: 2, memory: 1g }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -56,12 +135,4 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo
           zstd -dc machine.tar.zst | docker load
-          docker run -d --name machine --cpus ${{ matrix.cpus }} --memory ${{ matrix.memory }} --memory-swap ${{ matrix.memory }} \
-            --read-only --cap-drop ALL --security-opt no-new-privileges -e SMOS_PASSWORD=test -p 8080:8080 smos-machine
-          marketplace/tools/measure.py http://127.0.0.1:8080 visitor test --minutes 75 || touch failed
-          c=$(cat /proc/$(docker inspect -f '{{.State.Pid}}' machine)/cgroup | cut -d: -f3)
-          cat /sys/fs/cgroup$c/memory.peak /sys/fs/cgroup$c/cpu.stat; grep -E '^(anon|file|shmem|file_mapped|file_dirty) ' /sys/fs/cgroup$c/memory.stat; cat /sys/fs/cgroup$c/memory.events
-          docker exec machine sh -c 'du -k --max-depth=2 /data | sort -n | tail; du -k /data/run/ram' || true
-          sleep 60; cat /sys/fs/cgroup$c/cpu.stat | head -1; date +%s; sleep 60; head -1 /sys/fs/cgroup$c/cpu.stat; date +%s
-          docker logs machine | tail -5
-          [ ! -e failed ]
+      - run: marketplace/tools/limits.sh ${{ matrix.cpus }} ${{ matrix.memory }}

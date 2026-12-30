@@ -8,7 +8,7 @@ const KERNELS = [
   { name: "graph-b", console: 3, about: "A second copy of graph in the third partition. Processors 4 and 5.", commands: ["halt"] },
 ];
 const KEEP = 3000; // lines on the page for each console; the download has more
-const REPEATS = /^(HB|STAT) /;
+const REPEATS = /^(HB|STAT|WORK) /;
 
 let state = null;
 let received = 0; // when the state came, for the clock between two states
