@@ -69,7 +69,7 @@ const call = (name, ...args) => new Promise((resolve, reject) => {
   worker.postMessage({ id: count, call: name, args });
 });
 
-let exercise, tasks, state = null, busy = false;
+let exercise, chosen, tasks, state = null, busy = false;
 
 async function act(what) {
   if (busy) return;
@@ -84,6 +84,8 @@ async function act(what) {
   busy = false;
   document.body.removeAttribute("aria-busy");
   buttons();
+  // A link to another exercise may have been followed meanwhile.
+  if (location.hash.slice(1) !== chosen) choose(location.hash.slice(1));
 }
 
 function buttons() {
@@ -143,19 +145,24 @@ function show(json) {
   $("log").scrollTop = $("log").scrollHeight;
 }
 
-function choose(id) {
-  exercise = EXERCISES.find((x) => x.id === id) ?? EXERCISES[0];
-  tasks = exercise.tasks.map((t) => [...t]);
-  state = null;
-  $("title").textContent = exercise.title;
-  $("goal").textContent = exercise.goal;
-  for (const x of ["kernels", "lineage", "log", "clock", "verdict"]) $(x).replaceChildren();
+function drawExercises() {
   const done = store.get();
   $("exercises").replaceChildren(...EXERCISES.map((x) => {
     const a = el("a", { href: `#${x.id}`, textContent: x.title });
     if (x === exercise) a.setAttribute("aria-current", "page");
     return el("li", {}, a, done.includes(x.id) ? " (done)" : "");
   }));
+}
+
+function choose(id) {
+  chosen = id;
+  exercise = EXERCISES.find((x) => x.id === id) ?? EXERCISES[0];
+  tasks = exercise.tasks.map((t) => [...t]);
+  state = null;
+  $("title").textContent = exercise.title;
+  $("goal").textContent = exercise.goal;
+  for (const x of ["kernels", "lineage", "log", "clock", "verdict"]) $(x).replaceChildren();
+  drawExercises();
   drawTasks();
 }
 
@@ -165,14 +172,17 @@ $("start").addEventListener("click", () => act(async () => {
   show(await call("start", tasks));
   $("verdict").textContent = "";
 }));
-$("again").addEventListener("click", () => choose(exercise.id));
+$("again").addEventListener("click", () => choose(chosen));
 const forward = (seconds, record) => () => act(async () => { $("verdict").textContent = ""; show(await call("forward", seconds, record)); });
 $("next").addEventListener("click", forward(600, true));
 $("ten").addEventListener("click", forward(10, false));
 $("minute").addEventListener("click", forward(60, false));
 $("check").addEventListener("click", () => act(async () => {
   const missing = await call("check", exercise.id);
-  if (!missing) store.add(exercise.id);
+  if (!missing) {
+    store.add(exercise.id);
+    drawExercises();
+  }
   $("verdict").textContent = missing || "Done.";
 }));
 addEventListener("hashchange", () => { if (!busy) choose(location.hash.slice(1)); });

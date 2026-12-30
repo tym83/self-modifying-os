@@ -26,18 +26,18 @@
       "type": "object",
       "additionalProperties": false,
       "default": {},
-      "description": "Processor time and memory. The machine runs only with at least the defaults.",
+      "description": "Processor time and memory. With less processor time the kernels miss their deadlines, and good generations are taken back.",
       "properties": {
         "cpu": {
           "type": "string",
           "description": "Limit of processor time.",
-          "default": "4",
+          "default": "3",
           "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"
         },
         "memory": {
           "type": "string",
           "description": "Memory, requested and limited.",
-          "default": "4Gi",
+          "default": "512Mi",
           "pattern": "^[0-9]+(\\.[0-9]+)?(Mi|Gi)$"
         }
       }

@@ -70,7 +70,7 @@ spec:
       volumes:
         # The disks and the memory of the machine, and the trees of the build
         # service. A run starts with an empty one.
-        - {name: data, emptyDir: {sizeLimit: 6Gi}}
+        - {name: data, emptyDir: {sizeLimit: 3Gi}}
         - {name: tmp, emptyDir: {sizeLimit: 512Mi}}
 ---
 {{ include "selfos-web.service" . }}

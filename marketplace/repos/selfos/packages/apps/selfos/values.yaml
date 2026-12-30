@@ -18,12 +18,12 @@ idleMinutes: 30
 ## @section Resources
 ##
 
-## @param {Resources} resources - Processor time and memory. The machine runs only with at least the defaults.
+## @param {Resources} resources - Processor time and memory. With less processor time the kernels miss their deadlines, and good generations are taken back.
 ## @field {quantity} cpu - Limit of processor time.
 ## @field {quantity} memory - Memory, requested and limited.
 resources:
-  cpu: "4"
-  memory: 4Gi
+  cpu: "3"
+  memory: 512Mi
 
 ##
 ## @section Serving
