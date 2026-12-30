@@ -362,6 +362,12 @@ def _s15(mask, kind, file, fn, text):
 
 _T = "kernels/time/wasm_lib.c"
 _G = "kernels/graph/kernel.lisp"
+# memmove and strlen first ask in the plain words that got accepted
+# candidates before the technique names (d017fa2): the seed models of the
+# KVM stand choose word copies themselves, and the tasks' spares name the
+# technique
+_MEMMOVE_PLAIN = "memmove copies one byte at a time; make it faster, same result"
+_STRLEN_PLAIN = "strlen counts one byte at a time; make it faster, same result"
 _MEMMOVE = "copy 8 bytes at a time via u64 pointers while 8 remain, then bytes; forwards if dst is below src, else backwards"
 _STRLEN = "count bytes to an 8-byte boundary, then test a u64 word at a time for a zero byte, then find it"
 _MIN2 = "without if: (ash (- a b) -62) is -1 if a is less than b, else 0; add b to (- a b) masked with it by logand"
@@ -374,10 +380,10 @@ _HEARS = "build the mask with dotimes over the kernels 0 to 2, the bit of +self+
 _SPLIT = "walk the line with dotimes instead of while, reading position (- n 1 i)"
 _FILL = "write the bytes with while and a pointer that moves one byte per pass, not dotimes"
 S15_TASKS = [
-    _s15(1, "c", _T, "memmove", _MEMMOVE),
+    _s15(1, "c", _T, "memmove", _MEMMOVE_PLAIN),
     _s15(2, "lisp", _G, "min2", _MIN2),
     _s15(4, "lisp", _G, "peer-b", _PEER_B),
-    _s15(1, "c", _T, "strlen", _STRLEN),
+    _s15(1, "c", _T, "strlen", _STRLEN_PLAIN),
     _s15(2, "lisp", _G, "peer-a", _PEER_A),
     _s15(4, "lisp", _G, "min2", _MIN2),
     _s15(1, "c", _T, "strcmp", _UNROLL),
