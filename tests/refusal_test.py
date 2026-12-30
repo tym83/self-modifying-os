@@ -1,7 +1,8 @@
 """Host test of the build service's handling of model answers
 (tools/build-service.py): the reason a refused candidate is given
 (first_error, on build logs of scenario 15) and the first definition of a
-repeated defun (first_definitions)."""
+repeated defun (first_definitions) and the candidates the witness reviews
+(review_text)."""
 import importlib.util
 import os
 import unittest
@@ -48,6 +49,35 @@ class FirstDefinitions(unittest.TestCase):
 
     def test_c_untouched(self):
         self.assertEqual(bs.first_definitions("int f(void) { return 0; }\n", "c"), "int f(void) { return 0; }\n")
+
+
+
+class ReviewText(unittest.TestCase):
+    """Eight long candidates still leave the witness's 2,048-token context
+    room: the chosen one stays whole, the others are cut or left out."""
+
+    def cands(self):
+        out = []
+        for i in range(8):
+            c = {"task": "model kind=c fn=memmove", "technique": "plan9", "code": f"/* {i} */ " + "x" * 2000,
+                 "status": 1, "why": "build failed"}
+            if i == 6:
+                c.update(status=0, source="ab" * 32, code="/* chosen */ " + "y" * 900)
+            out.append(c)
+        return out
+
+    def test_budget(self):
+        text = bs.review_text(self.cands(), "ab" * 32)
+        self.assertLessEqual(len(text), bs.REVIEW_CHARS)
+        self.assertIn("Candidate 7, technique plan9, built chosen:\n/* chosen */ " + "y" * 900, text)
+        self.assertIn("Candidate 8, technique plan9, did not build", text)
+
+    def test_short_candidates_whole(self):
+        c = self.cands()
+        for x in c:
+            x["code"] = x["code"][:60]
+        text = bs.review_text(c, "ab" * 32)
+        self.assertEqual(text.count("x" * 40), 7)
 
 
 if __name__ == "__main__":

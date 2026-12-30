@@ -789,8 +789,12 @@ installer or the stand.
 **Rounds written by models.** A task whose patch starts with `model ` is
 carried out by the models. The author's machinery fetches the function's
 current text from the build service (`BUILD_OP_SOURCE`, patch `def FILE FN`),
-writes `n` candidates with its model under the forced constraints of
-`shared/prompts/constraints.txt` (taboo techniques of the cycle left out),
+writes `n` candidates (3 to 8) with its model under the forced constraints
+of `shared/prompts/constraints.txt` (taboo techniques of the cycle left out,
+taken round again when `n` exceeds them; the first candidate greedy, the
+others sampled at temperature 0.7 from a seed of the round, the kernel and
+the candidate), stops after three once one of them is accepted by the build
+service,
 sends each to the build service as `BUILD_OP_CANDIDATE` (patch `FILE FN
 TECHNIQUE`, the model's answer in the image area, the task in `reason`) and
 takes the first one that builds; its `BUILD` record's `trust` holds the

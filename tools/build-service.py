@@ -221,6 +221,35 @@ def first_error(log):
     return rest[-1] if rest else "the build failed without a message"
 
 
+# The witness's model reads the candidates in a 2,048-token context next to
+# about 950 tokens of its character, rules and question (scenario 15: 1,069
+# tokens in with three short candidates), so the candidates get about 3,000
+# characters: the chosen one in full, as much of the others as fits.
+REVIEW_CHARS = 3000
+CHOSEN_CHARS = 1200
+OTHER_CHARS = 300
+
+
+def review_text(cands, chosen_source):
+    """The round's candidates as the witness reviews them, within REVIEW_CHARS."""
+    head = f"Task: {cands[0]['task']}"
+    parts = []
+    for i, c in enumerate(cands):
+        state = "built" if c["status"] == 0 else "did not build"
+        chosen = c.get("source") == chosen_source and c["status"] == 0
+        parts.append((chosen, f"Candidate {i + 1}, technique {c['technique']}, {state}{' chosen' if chosen else ''}",
+                      c["code"][:CHOSEN_CHARS if chosen else OTHER_CHARS]))
+    left = REVIEW_CHARS - len(head) - sum(len(h) + 4 for _, h, _ in parts)
+    left -= sum(len(code) + 2 for chosen, _, code in parts if chosen)
+    out = [head]
+    for chosen, h, code in parts:
+        if not chosen:
+            code = code if len(code) + 2 <= left else ""
+            left -= len(code) + 2 if code else 0
+        out.append(h + (":\n" + code if code else ""))
+    return "\n\n".join(out)
+
+
 def first_definitions(block, lang):
     """A Lisp block with only the first definition of every name: a small
     model that repeats its defun until the token limit (scenario 15) gave
@@ -367,12 +396,7 @@ class Service:
             for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
                 cands = json.load(open(os.path.join(d, name)))
                 if any(c.get("source") == src for c in cands):
-                    out = [f"Task: {cands[0]['task']}"]
-                    for i, c in enumerate(cands):
-                        state = "built" if c["status"] == 0 else "did not build"
-                        mark = " chosen" if c.get("source") == src else ""
-                        out.append(f"Candidate {i + 1}, technique {c['technique']}, {state}{mark}:\n{c['code'][:1200]}")
-                    text = "\n\n".join(out).encode()[:16000]
+                    text = review_text(cands, src).encode()
                     log(f"{KERNEL_NAMES[k]} SOURCE candidates of {src[:16]}: {len(cands)}")
                     self.finish(k, req, image=text, status=0)
                     return

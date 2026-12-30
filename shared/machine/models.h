@@ -26,8 +26,17 @@
 #include "review.h"
 #include "models-lock.h"
 
-#define MODEL_MAX_CAND 5u
+/* Candidates of a round: the task's n, from MODEL_MIN_CAND to
+   MODEL_MAX_CAND. The 1-1.7B stand models wrote a candidate that builds,
+   changes the machine code and passes the behaviour tests about once in
+   twenty tries (runs s15-kvm2 and s15-kvm3), so a round may try up to eight
+   under KVM, where one takes 15-160 s; once MODEL_MIN_CAND are written and
+   one of them is chosen, the author stops. */
+#define MODEL_MIN_CAND 3u
+#define MODEL_MAX_CAND 8u
 #define MODEL_OUT 6144u
+#define MODEL_AUTHOR_TOKENS 512u
+#define MODEL_TEMP_MILLI 700u /* the sampling temperature of the second and later candidates */
 
 /* ---- the partition table side, at the disk owner ---- */
 static struct so_region *model_region(struct so_ptable *t)
@@ -314,6 +323,18 @@ static const char *mfind(const char *h, const char *n)
     }
     return 0;
 }
+/* whether n occurs in b..e */
+static int mfind_n(const char *b, const char *e, const char *n)
+{
+    size_t l = mlen(n);
+    for (; b + l <= e; b++) {
+        size_t i = 0;
+        while (i < l && b[i] == n[i]) i++;
+        if (i == l) return 1;
+    }
+    return 0;
+}
+
 /* the value after "key=" in a task text, up to the next blank */
 static void mfield(const char *s, const char *key, char *out, size_t cap)
 {
@@ -389,12 +410,14 @@ static void arch_cells(char *out, size_t cap)
 }
 
 /* the constraints of the candidates: in turn from a place that depends on
-   the round and the kernel, the taboo techniques of the cycle left out */
+   the round and the kernel, the taboo techniques of the cycle left out; more
+   candidates than constraints take them round again (sampled, so the
+   answers still differ) */
 static void pick_constraints(uint32_t round)
 {
     const char *taboo = mfind(ms.arch, "taboo:");
     unsigned n = 0;
-    for (unsigned i = 0; i < SO_CONSTRAINT_COUNT && n < ms.ncand; i++) {
+    for (unsigned i = 0; i < 2 * SO_CONSTRAINT_COUNT && n < ms.ncand; i++) {
         unsigned c = (round + MACH_SELF + i) % SO_CONSTRAINT_COUNT;
         const char *name = so_constraints[c].name;
         int banned = 0;
@@ -405,7 +428,8 @@ static void pick_constraints(uint32_t round)
             banned = f && (!end || f < end) && f[-1] == ' ' && (f[nl] == ' ' || f[nl] == '\n' || !f[nl]);
         }
         if (banned) {
-            mach_print("MODEL kernel=%s technique %s is taboo in this cycle\n", mach_kname(MACH_SELF), name);
+            if (i < SO_CONSTRAINT_COUNT)
+                mach_print("MODEL kernel=%s technique %s is taboo in this cycle\n", mach_kname(MACH_SELF), name);
             continue;
         }
         ms.cons[n++] = c;
@@ -413,7 +437,7 @@ static void pick_constraints(uint32_t round)
     if (n < ms.ncand) ms.ncand = n ? n : 1;
 }
 
-/* ---- the author: three to five candidates under forced constraints ---- */
+/* ---- the author: three to eight candidates under forced constraints ---- */
 static int model_task(const struct so_lineage_record *r)
 {
     return model_on() && r->kind == SO_LIN_BUILD && r->decision == SO_ROLE_AUTHOR && r->reason_length > 6 &&
@@ -438,7 +462,8 @@ static void model_begin(struct mach_local *l, int author)
     mfield(ms.task, "kind", ms.kind, sizeof ms.kind);
     char c[4];
     mfield(ms.task, "n", c, sizeof c);
-    ms.ncand = c[0] >= '3' && c[0] <= '5' ? (unsigned)(c[0] - '0') : 3;
+    unsigned want = c[0] >= '0' && c[0] <= '9' ? (unsigned)(c[0] - '0') : 0;
+    ms.ncand = want >= MODEL_MIN_CAND && want <= MODEL_MAX_CAND ? want : MODEL_MIN_CAND;
     l->state = L_MODEL;
     mach_print("MODEL kernel=%s %s round=%u subject=%s task: %s\n", mach_kname(MACH_SELF),
                author ? "author writes" : "witness reviews", r->round, mach_kname(r->kernel), ms.task);
@@ -463,6 +488,42 @@ static void author_system(const struct so_lineage_record *r)
     d = mcat(d, e, so_corpus[(r->round + MACH_SELF) % SO_CORPUS_COUNT]);
 }
 
+/* The parameters the current C definition declares const, as a sentence:
+   the 1.5B author wrote through `const u8 *s` in memmove (scenario 15), and
+   gcc refused the candidate. The names come from the definition's first
+   parenthesised list, before its body. */
+static char *c_readonly(char *d, char *e)
+{
+    const char *p = ms.src;
+    while (*p && *p != '(' && *p != '{') p++;
+    if (*p != '(') return d;
+    int told = 0;
+    for (p++; *p && *p != ')';) {
+        const char *b = p;
+        while (*p && *p != ',' && *p != ')') p++;
+        const char *q = p;           /* one parameter is b..q */
+        if (*p == ',') p++;
+        if (!mfind_n(b, q, "const")) continue;
+        while (q > b && !(q[-1] == '_' || (q[-1] >= 'a' && q[-1] <= 'z') || (q[-1] >= 'A' && q[-1] <= 'Z') ||
+                          (q[-1] >= '0' && q[-1] <= '9'))) q--;
+        const char *n = q;
+        while (n > b && (n[-1] == '_' || (n[-1] >= 'a' && n[-1] <= 'z') || (n[-1] >= 'A' && n[-1] <= 'Z') ||
+                         (n[-1] >= '0' && n[-1] <= '9'))) n--;
+        if (n == q) continue;
+        d = mcat(d, e, told ? ", " : "The definition keeps its signature, and these parameters point to const "
+                                     "memory, so the function only reads through them and never stores through "
+                                     "them or through a pointer made from them: ");
+        told = 1;
+        char name[32];
+        size_t l = (size_t)(q - n) < sizeof name - 1 ? (size_t)(q - n) : sizeof name - 1;
+        mach_copy(name, n, l);
+        name[l] = 0;
+        d = mcat(d, e, name);
+    }
+    if (told) d = mcat(d, e, ". ");
+    return d;
+}
+
 static void author_user(unsigned c)
 {
     char *d = ms.user, *e = ms.user + 4 * 4096;
@@ -473,7 +534,11 @@ static void author_user(unsigned c)
     d = mcat(d, e, ms.file);
     d = mcat(d, e, ":\n```\n");
     d = mcat(d, e, ms.src);
-    d = mcat(d, e, "\n```\nWrite the new definition of ");
+    d = mcat(d, e, "\n```\nA candidate that compiles to the same machine code as this definition is refused: "
+                   "renaming, reformatting or rewriting the same steps in other words is no change, so change "
+                   "the algorithm. ");
+    if (ms.kind[0] == 'c') d = c_readonly(d, e);
+    d = mcat(d, e, "Write the new definition of ");
     d = mcat(d, e, ms.fn);
     d = mcat(d, e, " only, in one fenced code block, with the same name and arguments. ");
     d = mcat(d, e, "Constraint for this candidate: ");
@@ -488,8 +553,10 @@ static void author_user(unsigned c)
     /* why the earlier candidates of this round were refused, so that this
        one does not repeat the same mistake; the reasons hold compiler output
        about model-written code, so they go in as data */
+    /* the last four only: with eight candidates the whole list would not
+       leave the answer room in the 2,048-token context */
     int told = 0;
-    for (unsigned p = 0; p < c; p++) {
+    for (unsigned p = c > 4 ? c - 4 : 0; p < c; p++) {
         if (ms.res[p].status <= 0 || !ms.res[p].why[0]) continue; /* built, or no answer */
         if (!told) d = mcat(d, e, "\nEarlier candidates of this round were refused; do not repeat their mistakes:");
         told = 1;
@@ -590,7 +657,11 @@ static int author_step(void)
         model_follow(1);
         if (model_ready() < 0) { ms.step = 90; return 1; }
         if (ms.loaded != 1) return 0;
-        if (ms.cand >= ms.ncand) { ms.step = 80; return 1; }
+        if (ms.cand >= ms.ncand ||
+            (ms.cand >= MODEL_MIN_CAND && ms.chosen != MODEL_MAX_CAND && !ms.res[ms.chosen].same)) {
+            ms.step = 80;
+            return 1;
+        }
         author_user(ms.cand);
         {
             struct model_job *j = MACH_MODEL_JOB;
@@ -598,8 +669,17 @@ static int author_step(void)
             j->user = ms.user;
             j->out = ms.out;
             j->cap = MODEL_OUT;
-            j->max_tokens = 320;
+            /* a word-at-a-time memmove of the 1.5B author ran past 320
+               tokens and was cut off mid-function; 512 still leaves the
+               prompt (up to 1,100 tokens) room in the 2,048-token context */
+            j->max_tokens = MODEL_AUTHOR_TOKENS;
             j->stop_block = 1;
+            /* the first candidate is the model's most likely answer; the
+               others are drawn at a temperature with a seed of the round,
+               the kernel and the candidate, so a retry differs from the
+               answer before it and a rerun of the round gives the same */
+            j->temp_milli = ms.cand ? MODEL_TEMP_MILLI : 0;
+            j->seed = 0x5E1F05ull << 40 ^ (uint64_t)r->round << 16 ^ (uint64_t)MACH_SELF << 8 ^ ms.cand;
         }
         model_post(MODEL_OP_CHAT);
         ms.step = 4;
@@ -611,9 +691,10 @@ static int author_step(void)
         j->state = MODEL_IDLE;
         model_log();
         if (n == MODEL_EABORT) { model_stop("ggml stopped"); ms.step = 80; return 1; }
-        mach_print("MODEL kernel=%s candidate=%u/%u constraint=%s tokens_in=%lu tokens_out=%lu ms=%lu rc=%d\n",
+        mach_print("MODEL kernel=%s candidate=%u/%u constraint=%s temp=%u tokens_in=%lu tokens_out=%lu ms=%lu rc=%d\n",
                    mach_kname(MACH_SELF), ms.cand + 1, ms.ncand, so_constraints[ms.cons[ms.cand]].name,
-                   (unsigned long)j->tokens_in, (unsigned long)j->tokens_out, (unsigned long)(j->gen_ns / 1000000), n);
+                   (unsigned)j->temp_milli, (unsigned long)j->tokens_in, (unsigned long)j->tokens_out,
+                   (unsigned long)(j->gen_ns / 1000000), n);
         if (n <= 0) {
             ms.res[ms.cand].status = -1;
             mach_copy(ms.res[ms.cand].why, "no answer", 10);
@@ -766,6 +847,7 @@ static int witness_step(void)
             j->cap = MODEL_OUT;
             j->max_tokens = 48;
             j->stop_block = 0;
+            j->temp_milli = 0; /* greedy: the verdict is the model's most likely answer */
         }
         model_post(MODEL_OP_CHAT);
         ms.step = 104;
