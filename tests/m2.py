@@ -37,7 +37,9 @@ from modelslock import read_lock  # noqa: E402
 results = m0.results
 NAMES = L.NAMES
 MODEL_DIR = os.environ.get("M2_MODELS", os.path.expanduser("~/m2/models"))
-MODEL_SET = os.environ.get("M2_MODEL_SET", "stand")
+# the set the kernels were built with (Makefile: seed under KVM, stand
+# under TCG); M2_MODEL_SET or MODEL_SET names another one
+MODEL_SET = os.environ.get("M2_MODEL_SET", os.environ.get("MODEL_SET", "seed" if m0.ACCEL == "kvm" else "stand"))
 DISKS = os.path.join(BUILD, "m2-models")
 KERNELS = ("time", "graph", "graphb")
 MODEL_BASE = S["MODEL_BASE"]
