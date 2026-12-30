@@ -419,6 +419,11 @@ ritual fold r
         perform keep_source with v, r into v
     end
     if kd == 2
+        # a round opened after three aborts in a row: the six-hour pause
+        # (ritual between) is over, and the count starts again
+        if v["aborts"] >= 3
+            v["aborts"] = 0
+        end
         v["last_round"] = r
         v["round_rec"] = r
         v["cur"] = {"ab": {}, "wb": {}, "ck": {}}
@@ -772,14 +777,33 @@ end
 ritual between v
     let h = v["head"]
     let me_ = note "self"
-    if h["sum_leader"] != me_
-        give back 0
-    end
+    # after three aborted rounds in a row no new round starts for six hours
+    # (design 6.5), on this kernel's clock from when this copy first saw the
+    # third abort; every copy counts, so a new lead keeps the pause, and a
+    # restarted copy counts the six hours again
     if v["aborts"] >= 3
-        perform once with "paused" into first_
+        let key_ = "paused " + v["last_decision"]["index"]
+        perform once with key_ into first_
         if first_
-            perform tell_console with "ROUND kernel=" + note "name" + " paused: three rounds in a row aborted" into said_
+            note "pause_t" = note "t"
         end
+        if note "t" - note "pause_t" < 21600000
+            if h["sum_leader"] == me_
+                perform once with "said " + key_ into said1_
+                if said1_
+                    perform tell_console with "ROUND kernel=" + note "name" + " paused: three rounds in a row aborted" into said_
+                end
+            end
+            give back 0
+        end
+        if h["sum_leader"] == me_
+            perform once with "resumed " + key_ into said2_
+            if said2_
+                perform tell_console with "ROUND kernel=" + note "name" + " resumed: six hours after three aborted rounds" into said_
+            end
+        end
+    end
+    if h["sum_leader"] != me_
         give back 0
     end
     perform all_present with 0 into ok

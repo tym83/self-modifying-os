@@ -160,6 +160,37 @@ def build_fails():
            f"{tr and tr['of']} (scars {tr and tr['state']['scars']}); BUILD requests {len(builds)}")
 
 
+def abort_pause():
+    """Three aborted rounds in a row pause the rounds for six hours of the
+    round clock (design 6.5): no round opens during the pause, the lead
+    says it paused and later that it resumed, the next round opens after
+    six hours, and its abort alone does not pause again."""
+    w = sim.World(WASM, [task(2, "does-not-apply")], quiet=True)
+    w.run(3600_000, stop=lambda w: len(recs(w, "LIN_DECISION")) >= 3)
+    d = recs(w, "LIN_DECISION")
+    third = w.t // sim.MS
+    w.run(30_000)
+    paused = w.lines(" paused: three rounds in a row aborted")
+    rounds_at_pause = len(recs(w, "LIN_ROUND"))
+    w.run(6 * 3600_000 - 60_000)
+    quiet = len(recs(w, "LIN_ROUND")) == rounds_at_pause and not w.lines(" resumed:")
+    w.run(600_000, stop=lambda w: len(recs(w, "LIN_ROUND")) > rounds_at_pause)
+    resumed = w.lines(" resumed: six hours after three aborted rounds")
+    rnd = recs(w, "LIN_ROUND")
+    opened = (rnd[-1]["index"] if len(rnd) > rounds_at_pause else None)
+    t_open = w.t // sim.MS
+    w.run(1800_000, stop=lambda w: len(recs(w, "LIN_DECISION")) >= 4)
+    w.run(120_000)
+    d4 = recs(w, "LIN_DECISION")
+    ok = (verified(w) and len(d) >= 3 and all(x["decision"] == C["DECIDE_ABORT"] for x in d[:3]) and len(paused) == 1
+          and quiet and len(resumed) == 1 and opened is not None and len(d4) >= 4
+          and len(w.lines(" paused: three rounds in a row aborted")) == 1)
+    report("three aborted rounds in a row pause the rounds for six hours", bool(ok),
+           f"third abort at {third // 1000} s; paused lines {len(paused)}; no round opened in the next 6 h less "
+           f"30 s: {quiet}; resumed lines {len(resumed)}; next ROUND record {opened} at "
+           f"{t_open // 1000} s; decisions {len(d4)}, the last {text(d4[-1]) if d4 else None}")
+
+
 def lead_dispute():
     """Mediation over the lead: time and graph keep taking the lead from each
     other (three takeovers); mediation opens, graph, the latecomer, yields,
@@ -234,7 +265,7 @@ def probation_fails():
 
 if __name__ == "__main__":
     only = sys.argv[2:] or ["cycle", "reject_and_forgive", "silent_witness", "halted_leader", "migration",
-                            "probation_fails", "lead_dispute", "build_fails"]
+                            "probation_fails", "lead_dispute", "build_fails", "abort_pause"]
     for n in only:
         try:
             globals()[n]()
