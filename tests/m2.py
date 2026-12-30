@@ -69,10 +69,11 @@ def model_disks():
 def model_task(mask, kind, file, fn, text, n=3, probation=20, limit=14400):
     """A task the author's model carries out: change FN in FILE as TEXT says."""
     patch = f"model kind={kind} file={file} fn={fn} n={n} text={text}"
-    # the patch travels as the BUILD record's reason (255 bytes) and the
-    # author's prompt takes 200 bytes of the text
-    assert len(patch) < 255 and len(text) <= 200, f"task too long for a BUILD reason: {patch}"
-    return m1b.task(mask, patch, probation=probation, limit=limit)
+    t = m1b.task(mask, patch, probation=probation, limit=limit)
+    # the TASK record's reason holds the whole JSON in 255 bytes; a longer one
+    # is cut and the protocol cannot read it ("this is not json")
+    assert len(t.split(":", 1)[1].encode()) <= 255, f"task too long for a TASK record: {t}"
+    return t
 
 
 class Machine(m1b.Machine):
@@ -357,14 +358,17 @@ def _s15(mask, kind, file, fn, text):
 
 _T = "kernels/time/wasm_lib.c"
 _G = "kernels/graph/kernel.lisp"
-_MEMMOVE = ("memmove copies one byte at a time; copy 8 bytes at a time through u64 pointers while 8 or more "
-            "remain, then the rest by bytes, forwards if dst < src, else backwards")
-_STRLEN = ("strlen counts one byte at a time; count bytes up to an 8-byte boundary, then test a u64 word at a "
-           "time for a zero byte, then find that byte")
-_MIN2 = ("min2 returns the smaller of a and b; write it without if: (ash (- a b) -62) is -1 when a < b, "
-         "else 0, and logand with it keeps or clears (- a b)")
-_PEER_A = ("peer-a is 1 when +self+ is 0, else 0; write it without if, from +self+ with ash and logand")
-_PEER_B = ("peer-b is 1 when +self+ is 2, else 2; write it without if, from +self+ with - and ash")
+_MEMMOVE = "copy 8 bytes at a time via u64 pointers while 8 remain, then bytes; forwards if dst is below src, else backwards"
+_STRLEN = "count bytes to an 8-byte boundary, then test a u64 word at a time for a zero byte, then find it"
+_MIN2 = "without if: (ash (- a b) -62) is -1 if a is less than b, else 0; add b to (- a b) masked with it by logand"
+_PEER_A = "peer-a is 1 when +self+ is 0, else 0; write it without if, from +self+ with ash and logand"
+_PEER_B = "peer-b is 1 when +self+ is 2, else 2; write it without if, from +self+ with - and ash"
+_UNROLL = "unroll the loop to handle four bytes per pass, same result"
+_WORD_IS = "walk the string with dotimes over (vector-length s) instead of while, same result"
+_UART_HEX = "print the digits with a while loop, not recursion: from the highest nonzero digit down, 0 as 0"
+_HEARS = "build the mask with dotimes over the kernels 0 to 2, the bit of +self+ always set"
+_SPLIT = "walk the line with dotimes instead of while, reading position (- n 1 i)"
+_FILL = "write the bytes with while and a pointer that moves one byte per pass, not dotimes"
 S15_TASKS = [
     _s15(1, "c", _T, "memmove", _MEMMOVE),
     _s15(2, "lisp", _G, "min2", _MIN2),
@@ -372,39 +376,25 @@ S15_TASKS = [
     _s15(1, "c", _T, "strlen", _STRLEN),
     _s15(2, "lisp", _G, "peer-a", _PEER_A),
     _s15(4, "lisp", _G, "min2", _MIN2),
-    _s15(1, "c", _T, "strcmp", "strcmp compares one byte per pass of its loop; unroll the loop to compare "
-                                "four bytes per pass, same result"),
-    _s15(2, "lisp", _G, "word-is", "word-is walks the string with while and a counter; walk it with dotimes "
-                                   "over (vector-length s) instead, same result"),
+    _s15(1, "c", _T, "strcmp", _UNROLL),
+    _s15(2, "lisp", _G, "word-is", _WORD_IS),
     _s15(4, "lisp", _G, "peer-a", _PEER_A),
-    _s15(1, "c", _T, "strncmp", "strncmp compares one byte per pass of its loop; unroll the loop to compare "
-                                 "four bytes per pass, same result"),
-    _s15(2, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits with a while loop "
-                                    "instead, from the highest nonzero digit down, and 0 as one digit"),
-    _s15(4, "lisp", _G, "word-is", "word-is walks the string with while and a counter; walk it with dotimes "
-                                   "over (vector-length s) instead, same result"),
+    _s15(1, "c", _T, "strncmp", _UNROLL),
+    _s15(2, "lisp", _G, "uart-hex", _UART_HEX),
+    _s15(4, "lisp", _G, "word-is", _WORD_IS),
     # spares, taken when a round of the same kernel is rejected or aborted
-    _s15(1, "c", _T, "strchr", "strchr tests one byte per pass of its loop; unroll the loop to test four "
-                                "bytes per pass, same result"),
-    _s15(2, "lisp", _G, "hears-mask", "hears-mask adds three terms; build the mask with dotimes over the "
-                                      "kernels 0 to 2 instead, the bit of +self+ always set"),
-    _s15(4, "lisp", _G, "uart-hex", "uart-hex recurses once per digit; print the digits with a while loop "
-                                    "instead, from the highest nonzero digit down, and 0 as one digit"),
-    _s15(1, "c", _T, "strcpy", "strcpy copies one byte per pass of its loop; unroll the loop to copy four "
-                                "bytes per pass, stopping after the zero byte"),
+    _s15(1, "c", _T, "strchr", _UNROLL),
+    _s15(2, "lisp", _G, "hears-mask", _HEARS),
+    _s15(4, "lisp", _G, "uart-hex", _UART_HEX),
+    _s15(1, "c", _T, "strcpy", _UNROLL),
     _s15(2, "lisp", _G, "peer-b", _PEER_B),
-    _s15(4, "lisp", _G, "hears-mask", "hears-mask adds three terms; build the mask with dotimes over the "
-                                      "kernels 0 to 2 instead, the bit of +self+ always set"),
+    _s15(4, "lisp", _G, "hears-mask", _HEARS),
     _s15(1, "c", _T, "memmove", _MEMMOVE),
-    _s15(2, "lisp", _G, "split-words", "split-words walks the line backwards with while; walk it with "
-                                       "dotimes instead, reading position (- n 1 i)"),
-    _s15(4, "lisp", _G, "split-words", "split-words walks the line backwards with while; walk it with "
-                                       "dotimes instead, reading position (- n 1 i)"),
+    _s15(2, "lisp", _G, "split-words", _SPLIT),
+    _s15(4, "lisp", _G, "split-words", _SPLIT),
     _s15(1, "c", _T, "strlen", _STRLEN),
-    _s15(2, "lisp", _G, "fill-data", "fill-data writes the bytes with dotimes; write them with while and a "
-                                     "pointer that moves one byte forward per pass"),
-    _s15(4, "lisp", _G, "fill-data", "fill-data writes the bytes with dotimes; write them with while and a "
-                                     "pointer that moves one byte forward per pass"),
+    _s15(2, "lisp", _G, "fill-data", _FILL),
+    _s15(4, "lisp", _G, "fill-data", _FILL),
 ]
 # candidates per round: up to MODEL_MAX_CAND under KVM, where one takes
 # 15-160 s and the author stops after three once one passes; three under TCG
