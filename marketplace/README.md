@@ -26,7 +26,7 @@ node marketplace/labs/tests/golden.mjs marketplace/_output/site
 marketplace/labs/tests/run.sh
 ```
 
-`golden.mjs` runs the project's golden tests of the protocol on the engine of the lab, and `run.sh` solves every exercise in a browser, wrongly first. `tools/limits.sh 3 512m` runs the machine with that many processors and that much memory, and says how long the rounds took. The workflow `catalog.yml` does all of this for a pull request, and also installs the charts in a cluster. Started by hand with `measure` it tries several limits.
+`golden.mjs` runs the project's golden tests of the protocol on the engine of the lab, and `run.sh` solves every exercise in a browser, wrongly first. `tools/limits.sh 3 384m` runs the machine with that many processors and that much memory, and says how long the rounds took. The workflow `catalog.yml` does all of this for a pull request, and also installs the charts in a cluster. Started by hand with `measure` it tries several limits.
 
 ## Release
 

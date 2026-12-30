@@ -37,7 +37,7 @@
         "memory": {
           "type": "string",
           "description": "Memory, requested and limited.",
-          "default": "512Mi",
+          "default": "384Mi",
           "pattern": "^[0-9]+(\\.[0-9]+)?(Mi|Gi)$"
         }
       }

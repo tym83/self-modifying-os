@@ -21,7 +21,7 @@ The machine needs a node with an amd64 processor, because it compiles its kernel
 
 - Cozystack 1.7.1 or later. Earlier versions cannot connect a catalog this way.
 - To connect the catalog, a kubeconfig of the platform's administrator. To order from it, the kubeconfig of a tenant, or the role `super-admin` in it. The role `admin` covers only the applications that come with Cozystack.
-- For the machine, 1 CPU and 512 MiB of memory in the tenant's quota of requests, and 3 CPUs and 512 MiB in its quota of limits. The handbook and the lab each request 10m of CPU and 16 MiB.
+- For the machine, 1 CPU and 384 MiB of memory in the tenant's quota of requests, and 3 CPUs and 384 MiB in its quota of limits. The handbook and the lab each request 10m of CPU and 16 MiB.
 
 ### Get cozypkg and flux
 

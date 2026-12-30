@@ -23,7 +23,7 @@ idleMinutes: 30
 ## @field {quantity} memory - Memory, requested and limited.
 resources:
   cpu: "3"
-  memory: 512Mi
+  memory: 384Mi
 
 ##
 ## @section Serving

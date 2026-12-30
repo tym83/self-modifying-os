@@ -5,7 +5,7 @@
 #
 #   cluster.sh <directory with machine.tar.zst and site.tar.zst>
 #
-# Needs docker, kind, kubectl and helm. Meant for a machine of GitHub Actions.
+# Needs docker, kind, kubectl, helm, flux and cozypkg. Meant for a machine of GitHub Actions.
 # What the machine printed, and pictures of the page, go to evidence/.
 set -euo pipefail
 
@@ -40,25 +40,33 @@ done
 kubectl create namespace selfos
 kubectl label namespace selfos pod-security.kubernetes.io/enforce=restricted
 "$root/marketplace/tools/stage.sh" "$work/catalog"
-apps=$work/catalog/selfos/packages/apps
 
-say "the three charts, packed as a release packs them"
-for chart in selfos selfos-handbook selfos-lab; do
-	helm package "$apps/$chart" --version 0.1.0 --destination "$work/charts" >/dev/null
-done
-helm install demo "$work/charts/selfos-0.1.0.tgz" -n selfos --wait --timeout 5m
-helm install selfos-handbook "$work/charts/selfos-handbook-0.1.0.tgz" -n selfos --wait --timeout 5m
-helm install selfos-lab "$work/charts/selfos-lab-0.1.0.tgz" -n selfos --wait --timeout 5m
+say "a release, into a registry on this computer"
+docker run -d --name selfos-registry -p 127.0.0.1:5001:5000 registry:2 >/dev/null
+registry=localhost:5001/selfos
+for _ in $(seq 30); do curl -fsS http://localhost:5001/v2/ >/dev/null 2>&1 && break; sleep 1; done
+cozypkg push "oci://$registry/catalog:v0.1.0" --path "$work/catalog/selfos" --source https://example.org --revision test
+mkdir "$work/pulled"
+flux pull artifact "oci://$registry/catalog:v0.1.0" --output "$work/pulled"
+diff -r "$work/pulled" "$work/catalog/selfos/packages"
+PLAIN_HTTP=yes "$root/marketplace/tools/push-charts.sh" "$work/catalog/selfos" v0.1.0 "oci://$registry/charts"
+
+say "the three charts, as INSTALL.md installs them"
+chart() { helm "$1" "$2" "oci://$registry/charts/$3" --version 0.1.0 --plain-http --namespace selfos --wait --timeout 5m "${@:4}"; }
+chart install demo selfos
+chart install handbook selfos-handbook
+chart install lab selfos-lab
 k get pods -o wide
 k get pod -l app.kubernetes.io/instance=demo -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
 k port-forward service/demo 8080:80 >/dev/null &
-k port-forward service/selfos-handbook 8081:80 >/dev/null &
-k port-forward service/selfos-lab 8082:80 >/dev/null &
+k port-forward service/handbook 8081:80 >/dev/null &
+k port-forward service/lab 8082:80 >/dev/null &
 curl -fsSL --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8081/ | grep -o '<title>.*</title>'
 curl -fsSL --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8082/ | grep -o '<title>.*</title>'
 
 say "the password"
-password=$(k get secret demo-credentials -o jsonpath='{.data.password}' | base64 -d)
+password() { k get secret demo-credentials -o go-template='{{.data.password | base64decode}}{{"\n"}}'; }
+password=$(password)
 code() { curl -s --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null -w '%{http_code}' "$@"; }
 [ "$(code http://127.0.0.1:8080/)" = 401 ] || fail "the page opens without a password"
 [ "$(code -u "visitor:x$password" http://127.0.0.1:8080/api/state)" = 401 ] || fail "a wrong password is accepted"
@@ -96,12 +104,13 @@ grep -E 'visitor|HALT kernel=time|SILENT kernel=graph peer=time|TAKEOVER kernel=
 grep -q 'TAKEOVER kernel=graph peer=time gen=. start rc=' "$work/log" || fail "nobody took over"
 
 say "an upgrade keeps the password"
-helm upgrade demo "$work/charts/selfos-0.1.0.tgz" -n selfos --set idleMinutes=5 --wait --timeout 5m >/dev/null
-[ "$(k get secret demo-credentials -o jsonpath='{.data.password}' | base64 -d)" = "$password" ] || fail "the password changed"
+chart upgrade demo selfos --set idleMinutes=5 >/dev/null
+[ "$(password)" = "$password" ] || fail "the password changed"
 
 say "removal"
-for r in demo selfos-handbook selfos-lab; do helm uninstall "$r" -n selfos --wait >/dev/null; done
+helm uninstall demo handbook lab --namespace selfos
 k get all,secrets,configmaps
 [ -z "$(k get deployments,services,secrets -o name)" ] || fail "something is left"
+kubectl delete namespace selfos
 trap - EXIT
 say "everything held"
