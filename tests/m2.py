@@ -150,6 +150,8 @@ class Machine(m1b.Machine):
         out = []
         d = os.path.join(m1a.STORE, "candidates")
         for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if not f.endswith(".json"):
+                continue  # the build service's file being written
             with open(os.path.join(d, f)) as fh:
                 out.extend(json.load(fh))
         return out

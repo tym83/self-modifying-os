@@ -399,7 +399,7 @@ class Service:
         if what == "candidates":
             src = box["source_hash"].hex()
             d = os.path.join(self.store.path, "candidates")
-            for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            for name in sorted(x for x in os.listdir(d) if x.endswith(".json")) if os.path.isdir(d) else []:
                 cands = json.load(open(os.path.join(d, name)))
                 if any(c.get("source") == src for c in cands):
                     text = review_text(cands, src).encode()
@@ -482,7 +482,11 @@ class Service:
         if cands and cands[0]["task"] != task:
             cands = []  # a new round on the same tree
         cands.append(entry)
-        json.dump(cands, open(cf, "w"), indent=1)
+        # written aside and renamed: the stand reads the file while rounds
+        # run, and an open(cf, "w") it caught empty failed scenario 15
+        with open(cf + ".tmp", "w") as fh:
+            json.dump(cands, fh, indent=1)
+        os.replace(cf + ".tmp", cf)
         if entry["status"]:
             log(f"{KERNEL_NAMES[k]} CANDIDATE rejected: {entry['why'][:200]}")
             why = entry["why"].encode()[-255:]
