@@ -26,7 +26,9 @@ def text(name):
 # tools/lispc does not compile, so the list stays true when lispc changes
 CL_HABITS = ("min max abs mod 1+ 1- evenp oddp plusp minusp signum floor ceiling round length nth nthcdr "
              "first second third rest last reverse append aref elt char mapcar dolist loop do "
-             "return return-from lambda funcall apply reduce labels flet format print").split()
+             "return return-from lambda funcall apply reduce labels flet format print "
+             # reached for by SmolLM3 3B in scenario 15 (s15-kvm6, s15-kvm7)
+             "incf decf destructuring-bind vector-equal string= equal when-not").split()
 
 
 def lispc_forms():

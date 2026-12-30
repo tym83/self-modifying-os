@@ -13,10 +13,15 @@ import areas  # noqa: E402
 import lispsem  # noqa: E402
 
 KERNEL = "kernels/graph/kernel.lisp"
+RUNTIME = "kernels/graph/runtime.lisp"
 
 # scenario 15 on the KVM stand: accepted by the witness, passed probation
 AVG_MIN2 = "(defun min2 (a b) (truncate (+ a b) 2))"
 WHEN_MIN2 = "(defun min2 (a b) (when (< a b) (setf a b)))"
+# the example the Lisp writers' prompt shows, read from the prompt itself
+_PROMPT = open(os.path.join(ROOT, "shared", "prompts", "lang-lisp.txt")).read()
+_AT = _PROMPT.rindex("(defun uart-string")
+EXAMPLE = _PROMPT[_AT:_PROMPT.index("```", _AT)].strip()
 CANDIDATES = [
     # name, text, expected to pass
     ("min2", AVG_MIN2, False),
@@ -40,18 +45,22 @@ CANDIDATES = [
                  " (uart-putc (if (< d 10) (+ 48 d) (+ 87 d)))) (setq s (- s 4)))))", True),
     ("fill-data", "(defun fill-data (len seq) (let ((p (+ (tx-buf) 32))) (dotimes (i (+ len 1))"
                   " (%st8 (+ p i) (logand (+ seq i) 255)))))", False),
+    # the worked example of shared/prompts/lang-lisp.txt, word for word
+    ("uart-string", EXAMPLE, True),
+    ("uart-string", "(defun uart-string (s) (dotimes (i (vector-length s)) (uart-putc (schar s i))))", False),
 ]
+IN_RUNTIME = {"uart-string"}
 
 
-def tree_with(work, name, text):
-    """A copy of the sources the graph kernel is built from with NAME replaced."""
+def tree_with(work, name, text, file=KERNEL):
+    """A copy of the sources the graph kernel is built from with NAME in FILE replaced."""
     t = os.path.join(work, "tree")
     shutil.rmtree(t, ignore_errors=True)
     for rel in ["Makefile"] + lispsem.graph_sources(ROOT):
         os.makedirs(os.path.dirname(os.path.join(t, rel)) or t, exist_ok=True)
         shutil.copy(os.path.join(ROOT, rel), os.path.join(t, rel))
     if text is not None:
-        p = os.path.join(t, KERNEL)
+        p = os.path.join(t, file)
         src = open(p).read()
         units, _ = areas.lisp_units(src)
         open(p, "w").write(src.replace(units[name], text))
@@ -68,7 +77,7 @@ def main():
             print(f"{'PASS' if why is None else 'FAIL'} original {name} expected pass "
                   f"({lispsem.count_cases(name)} cases): {why or 'pass'}")
         for name, text, good in CANDIDATES:
-            why = lispsem.check_tree(tree_with(work, name, text), name)
+            why = lispsem.check_tree(tree_with(work, name, text, RUNTIME if name in IN_RUNTIME else KERNEL), name)
             ok = (why is None) == good
             n += 1
             bad += not ok

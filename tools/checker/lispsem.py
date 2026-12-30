@@ -265,6 +265,37 @@ def _uart_hex(self_id, rng):
     return out
 
 
+def _esc(bs):
+    """A string for a reason on one line: newline and return as \\n and \\r."""
+    return lisp(bs).replace("\n", "\\n").replace("\r", "\\r")
+
+
+def _uart_string(self_id, rng):
+    texts = [b"", b"a", b"\n", b"\n\n", b"ok\n", b"graph-b> ", b"line one\nline two\n", b"\r\n", b"x" * 100]
+    for _ in range(400):
+        texts.append(bytes(rng.choice([10, 13, 32] + list(range(33, 127))) for _ in range(rng.randrange(0, 60))))
+    out = []
+    for t in texts:
+        want = t.replace(b"\n", b"\r\n")
+        a = Arena(ARENA)
+        so = a.string(t)
+
+        def judge(outs, want=want):
+            ptr = int.from_bytes(bytes.fromhex(outs[1][2:]), "little")
+            n = ptr - OUT_BUF
+            got = bytes.fromhex(outs[2][2:])[:max(0, min(0x100, n))]
+            if n > 0x100:
+                return f"printed {n} characters, expected {len(want)}"
+            if got == want:
+                return None
+            return f"printed {_esc(got)}, expected {_esc(want)}"
+        shown = _esc(t)
+        out.append(Case(f"uart-string({shown})", [a.command(), f"q {OUT_PTR:x} {OUT_BUF:x}",
+                                                     f"f {OUT_BUF:x} 100 0"], "uart-string",
+                        [so], [f"r {OUT_PTR:x} 8", f"r {OUT_BUF:x} 100"], judge))
+    return out
+
+
 def _fill_data(self_id, rng):
     cases = [(0, 0), (1, 0), (1, 255), (5, 300), (255, 1), (256, 0), (257, 254), (1000, 2 ** 40)]
     cases += [(rng.choice([rng.randrange(0, 40), rng.randrange(0, 2000)]),
@@ -297,6 +328,9 @@ TESTS = {
     "split-words": ([1], _split_words),
     "uart-hex": ([1], _uart_hex),
     "fill-data": ([1], _fill_data),
+    # not a task of scenario 15: the worked example of the Lisp writers'
+    # prompt (shared/prompts/lang-lisp.txt) is a rewrite of it
+    "uart-string": ([1], _uart_string),
 }
 
 
