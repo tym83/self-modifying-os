@@ -8,8 +8,6 @@ name: catalog
 # and memory; the chart's defaults come from there.
 on:
   pull_request:
-  push:
-    branches: ['feat/cozystack-catalog']
   workflow_dispatch:
     inputs:
       measure:

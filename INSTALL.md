@@ -1,5 +1,7 @@
 # Install the self-modifying OS
 
+[Русская версия](INSTALL.ru.md)
+
 The self-modifying OS is a research operating system in which several kernels share one machine and take turns rebuilding each other. On this page you install it as an application: a pod that holds the whole machine, with a page that shows the consoles of the kernels and every round of rebuilding while it happens. The version described here is a research build of milestones 0 to 1B of [the design](docs/design.md). It is not a system to install on a computer of its own, and the catalog offers no disk image.
 
 ## What you will get

@@ -1,5 +1,7 @@
 # Watching the machine
 
+[Русская версия](README.ru.md)
+
 The application Self-modifying OS runs one whole machine in a pod. QEMU emulates seven processors and 2 GiB of memory, and three kernels share them: `time`, written in C, `graph`, written in a Lisp with a compiler of its own, and `graph-b`, a second copy of `graph` that holds the third place until another kernel is written. They rebuild each other in rounds. The page shows what comes out of the machine at that moment: the lines of its three serial ports, the history that the kernels write to their disk, and the log of the build service. Nothing on it is recorded beforehand.
 
 To install the application, read [INSTALL.md](../../../../../../INSTALL.md).
@@ -21,7 +23,7 @@ The kernels cannot compile yet. A build service, which runs beside the machine i
 
 The value `scenario` chooses the run after a start. On the page you can start another one, which ends the current run for everybody who watches. Under each console there is a field for commands to that kernel. `halt` stops the kernel, and after a while another one notices and takes over.
 
-The machine is powered off 30 minutes after its last round, because its kernels take about one processor even when no round is open. The page then keeps the record of the run. Set `idleMinutes` to change that; with `0` the machine stays on.
+The machine is powered off 30 minutes after its last round, because its kernels take from 0.8 to 1.7 processors even when no round is open. The page then keeps the record of the run. Set `idleMinutes` to change that; with `0` the machine stays on.
 
 ## Times, processors and memory
 

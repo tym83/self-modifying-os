@@ -1,5 +1,7 @@
 # The Cozystack catalog of the self-modifying OS
 
+[Русская версия](README.ru.md)
+
 [Cozystack](https://cozystack.io) is a platform for building clouds, and its tenants order applications from a catalog. This directory adds the self-modifying OS to it. To install, read [INSTALL.md](../INSTALL.md); this page is for working on the catalog.
 
 | Path | What |
@@ -30,7 +32,7 @@ marketplace/labs/tests/run.sh
 
 ## Release
 
-1. Set the version in `index/self-modifying-os.yaml` and `INSTALL.md`; `make check` compares them.
+1. Set the version in `index/self-modifying-os.yaml`, `INSTALL.md` and `INSTALL.ru.md`; `make check` compares the first two.
 2. Merge, and push the tag `catalog-v0.1.0`.
 3. Run `gh workflow run publish.yml --ref master -f version=v0.1.0`. It builds and tests everything again, publishes the images, the catalog and the charts, signs them, and checks that they can be downloaded without an account.
 
