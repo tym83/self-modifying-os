@@ -213,6 +213,13 @@ def first_error(log):
         # path say nothing to the author
         if "end of file on #<SB-SYS:FD-STREAM" in x:
             return "lispc: the parentheses do not balance: a form is still open at the end of the code"
+        # the other reader errors ("Comma not inside a backquote.", "Package
+        # **NOTE does not exist.") end with a Stream: line. In scenario 15
+        # (s15-kvm6, s15-kvm7) every such answer of SmolLM3 3B left its defun
+        # open, so the cleaner found no whole form and kept the prose after
+        # the code, which the reader then failed on
+        if x.startswith("Stream: #<SB-SYS:FD-STREAM"):
+            return "lispc: the parentheses do not balance: a form is still open at the end of the code"
     for x in lines:
         if x.startswith("lispc:"):
             return x

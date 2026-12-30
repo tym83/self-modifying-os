@@ -40,6 +40,13 @@ class FirstError(unittest.TestCase):
         self.assertEqual(bs.first_error(log),
                          "lispc: the parentheses do not balance: a form is still open at the end of the code")
 
+    def test_reader_error(self):
+        log = ('Comma not inside a backquote.\n\n  Line: 505, Column: 110, File-Position: 24579\n\n'
+               '  Stream: #<SB-SYS:FD-STREAM for "file /home/ubuntu/m2/dev/build/m1b-store/m2-s15/builder-time/work/'
+               'kernels/graph/kernel.lisp" {10040CC233}> (in toplevel)\n')
+        self.assertEqual(bs.first_error(log),
+                         "lispc: the parentheses do not balance: a form is still open at the end of the code")
+
     def test_no_message(self):
         self.assertEqual(bs.first_error("make: *** [Makefile:1: x] Error 2\n"), "the build failed without a message")
 
