@@ -53,8 +53,11 @@ $(B)/handoff.bin: $(HO_SRC) shared/handoff/ACCEPTED
 
 # ---- the models inside the kernels (docs/models.md): ggml and the runner,
 # built freestanding for each kernel from the pinned llama.cpp release; the
-# pins of MODEL_SET (tools/models.lock) and the prompts are compiled in
-MODEL_SET ?= stand
+# pins of MODEL_SET (tools/models.lock) and the prompts are compiled in.
+# Under KVM the stand runs the seed set, the models of the first machine
+# (Q4_K weights at AVX2 speed leave time for 3B models); under TCG it keeps
+# the 1-1.7B stand set (docs/models.md, "Sizes on the stand")
+MODEL_SET ?= $(if $(filter kvm,$(SELFOS_ACCEL)),seed,stand)
 # the runner's instruction set: AVX2 when the stand runs the guests under KVM
 # (Q4_K weights are several times faster with it), SSE4.2 under TCG, which
 # emulates SSE4.2 faster than AVX2 (docs/models.md); the stamp rebuilds the
