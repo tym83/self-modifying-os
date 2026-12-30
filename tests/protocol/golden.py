@@ -160,12 +160,30 @@ def build_fails():
            f"{tr and tr['of']} (scars {tr and tr['state']['scars']}); BUILD requests {len(builds)}")
 
 
+def abort_next_task():
+    """A round the author aborts because it could not build the task's
+    change is followed on the same target by the next task, not the same
+    one again (design 6.10); a task the witness or a silent kernel aborted
+    stays (silent_witness, halted_leader)."""
+    w = sim.World(WASM, [task(2, "does-not-apply"), task(2, "graph-rule")], quiet=True)
+    w.run(1800_000, stop=lambda w: len(recs(w, "LIN_DECISION")) >= 2)
+    d = recs(w, "LIN_DECISION")
+    rnd = recs(w, "LIN_ROUND")
+    tasks = [text(r) for r in rnd]
+    ok = (verified(w) and len(d) >= 2 and d[0]["decision"] == C["DECIDE_ABORT"] and len(rnd) >= 2
+          and d[1]["decision"] == C["DECIDE_ACCEPT"] and tasks[0] != tasks[1])
+    report("after the author cannot build a task, the next round takes the next task", bool(ok),
+           f"rounds {tasks}; decisions {[text(x) for x in d]}")
+
+
 def abort_pause():
     """Three aborted rounds in a row pause the rounds for six hours of the
     round clock (design 6.5): no round opens during the pause, the lead
     says it paused and later that it resumed, the next round opens after
     six hours, and its abort alone does not pause again."""
-    w = sim.World(WASM, [task(2, "does-not-apply")], quiet=True)
+    # five tasks whose change does not apply: an aborted task is not taken
+    # again, so every round takes the next one
+    w = sim.World(WASM, [task(2, "does-not-apply") for _ in range(5)], quiet=True)
     w.run(3600_000, stop=lambda w: len(recs(w, "LIN_DECISION")) >= 3)
     d = recs(w, "LIN_DECISION")
     third = w.t // sim.MS
@@ -265,7 +283,7 @@ def probation_fails():
 
 if __name__ == "__main__":
     only = sys.argv[2:] or ["cycle", "reject_and_forgive", "silent_witness", "halted_leader", "migration",
-                            "probation_fails", "lead_dispute", "build_fails", "abort_pause"]
+                            "probation_fails", "lead_dispute", "build_fails", "abort_next_task", "abort_pause"]
     for n in only:
         try:
             globals()[n]()

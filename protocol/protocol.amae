@@ -452,6 +452,21 @@ ritual fold r
         end
         if r["decision"] == 3
             v["aborts"] = v["aborts"] + 1
+            # the author could not build any candidate of the task (its model
+            # wrote none that builds, or the change does not apply): the next
+            # round on the target takes the next task rather than the same
+            # one again (design 6.10), which in scenario 15 (s15-kvm7) cost
+            # three rounds in a row on one task. An abort for another reason
+            # (a silent kernel, the witness's build) leaves the task to retry.
+            perform field with r, "reason", "" into dwhy
+            if part 1 22 of dwhy == "build failed: the auth"
+                perform field with v, "round_rec", {} into rr0
+                perform field with rr0, "reason", "" into why0
+                perform task_of with why0 into tk0
+                if tk0 >= 0
+                    v["done"]["" + tk0] = 3
+                end
+            end
         else
             v["aborts"] = 0
             perform field with v, "round_rec", {} into rr
