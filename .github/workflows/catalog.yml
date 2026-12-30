@@ -56,12 +56,12 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo
           zstd -dc machine.tar.zst | docker load
-          docker run -d --name m --cpus ${{ matrix.cpus }} --memory ${{ matrix.memory }} --memory-swap ${{ matrix.memory }} \
+          docker run -d --name machine --cpus ${{ matrix.cpus }} --memory ${{ matrix.memory }} --memory-swap ${{ matrix.memory }} \
             --read-only --cap-drop ALL --security-opt no-new-privileges -e SMOS_PASSWORD=test -p 8080:8080 smos-machine
           marketplace/tools/measure.py http://127.0.0.1:8080 visitor test --minutes 75 || touch failed
-          c=$(cat /proc/$(docker inspect -f '{{.State.Pid}}' m)/cgroup | cut -d: -f3)
+          c=$(cat /proc/$(docker inspect -f '{{.State.Pid}}' machine)/cgroup | cut -d: -f3)
           cat /sys/fs/cgroup$c/memory.peak /sys/fs/cgroup$c/cpu.stat; grep -E '^(anon|file|shmem|file_mapped|file_dirty) ' /sys/fs/cgroup$c/memory.stat; cat /sys/fs/cgroup$c/memory.events
-          docker exec m sh -c 'du -k --max-depth=2 /data | sort -n | tail; du -k /data/run/ram' || true
+          docker exec machine sh -c 'du -k --max-depth=2 /data | sort -n | tail; du -k /data/run/ram' || true
           sleep 60; cat /sys/fs/cgroup$c/cpu.stat | head -1; date +%s; sleep 60; head -1 /sys/fs/cgroup$c/cpu.stat; date +%s
-          docker logs m | tail -5
+          docker logs machine | tail -5
           [ ! -e failed ]
